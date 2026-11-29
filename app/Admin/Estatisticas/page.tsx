@@ -37,23 +37,22 @@ import {
   ExclamationTriangleIcon,
   CalendarIcon,
 } from "@heroicons/react/24/outline";
-import { api } from "@/lib/api";
+import { api, type AdminStatsV2, type FaturaAdminV2 } from "@/lib/api";
 import {
-  ADMIN_DATA_UPDATED_EVENT,
+  buildMonthlyGrowthSeries,
+  buildMonthlyRevenueSeries,
   formatCurrency,
-  parseCurrency,
+  mapVwEmpresaResumoToAdmin,
   type EmpresaAdmin,
 } from "../../../lib/admin-data";
 
-// Badge de período, estilo "dropdown" (Select/Popover trigger do shadcn/ui)
 const PeriodBadge = ({ children }: { children: React.ReactNode }) => (
-  <button className="flex items-center gap-2 text-xs font-medium text-muted-foreground border rounded-md px-3 py-1.5 hover:bg-accent transition-colors">
+  <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground border rounded-md px-3 py-1.5">
     <CalendarIcon className="w-3.5 h-3.5" />
     {children}
-  </button>
+  </span>
 );
 
-// Config do gráfico de Crescimento de Assinantes
 const crescimentoConfig = {
   assinantes: {
     label: "Assinantes",
@@ -61,19 +60,17 @@ const crescimentoConfig = {
   },
 } satisfies ChartConfig;
 
-// Config do gráfico de Movimentação de MMR
 const mmrConfig = {
-  vendas: {
-    label: "Vendas",
+  recebido: {
+    label: "Recebido",
     color: "#22c55e",
   },
-  cancelamentos: {
-    label: "Cancelamentos",
+  vencido: {
+    label: "Vencido",
     color: "#ef4444",
   },
 } satisfies ChartConfig;
 
-// Config do gráfico radial de Clientes por Plano
 const planosConfig = {
   value: {
     label: "Clientes",
@@ -83,50 +80,48 @@ const planosConfig = {
 const Estatisticas = () => {
   const router = useRouter();
   const [empresas, setEmpresas] = useState<EmpresaAdmin[]>([]);
-  const [stats, setStats] = useState<any>(null);
+  const [faturas, setFaturas] = useState<FaturaAdminV2[]>([]);
+  const [stats, setStats] = useState<AdminStatsV2 | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const carregarDados = async () => {
       try {
         setLoading(true);
-        const [statsData, empresasRes] = await Promise.allSettled([
+        setErrorMsg(null);
+
+        const [statsRes, empresasRes, faturasRes] = await Promise.allSettled([
           api.admin.stats(),
           api.empresas.list({ limit: 100 }),
+          api.faturas.listarTodasAdmin({ limit: 100 }),
         ]);
 
-        if (statsData.status === "fulfilled") {
-          setStats(statsData.value);
+        const errs: string[] = [];
+
+        if (statsRes.status === "fulfilled" && statsRes.value) {
+          setStats(statsRes.value);
+        } else if (statsRes.status === "rejected") {
+          errs.push(statsRes.reason?.message || "Erro ao carregar estatísticas.");
         }
 
         if (empresasRes.status === "fulfilled" && empresasRes.value?.data) {
-          const mapped: EmpresaAdmin[] = empresasRes.value.data.map((e: any) => {
-            const raw = (e.status || "").toLowerCase();
-            let status: EmpresaAdmin["status"] = "pendente";
-            if (raw === "ativa" || raw === "active" || raw === "ativo") status = "ativa";
-            else if (raw === "bloqueado" || raw === "blocked") status = "bloqueado";
-            else if (raw === "inativa" || raw === "inactive" || raw === "suspended") status = "inativa";
-
-            return {
-              id: e.id,
-              nome: e.razao_social,
-              cnpj: e.cnpj,
-              plano: e.planos?.nome || e.plano_id || "Profissional",
-              responsavel: e.responsavel_nome,
-              email: e.email,
-              status,
-              dataCobranca: e.data_cobranca ? new Date(e.data_cobranca).toLocaleDateString("pt-BR") : "",
-              valor: `R$ ${(e.planos?.preco_mensal || 129.9).toFixed(2).replace(".", ",")}`,
-              cor: "bg-blue-600",
-              cidade: e.cidade,
-              uf: e.uf,
-              telefone: e.telefone,
-            };
-          });
-          setEmpresas(mapped);
+          setEmpresas(
+            empresasRes.value.data.map((e, idx) => mapVwEmpresaResumoToAdmin(e, idx)),
+          );
+        } else if (empresasRes.status === "rejected") {
+          errs.push(empresasRes.reason?.message || "Erro ao carregar empresas.");
         }
-      } catch (err) {
-        console.error("Erro ao carregar estatísticas:", err);
+
+        if (faturasRes.status === "fulfilled" && Array.isArray(faturasRes.value?.data)) {
+          setFaturas(faturasRes.value.data);
+        }
+
+        if (errs.length > 0) {
+          setErrorMsg(errs.join(" | "));
+        }
+      } catch (err: any) {
+        setErrorMsg(err?.message || "Falha ao carregar estatísticas V2.");
       } finally {
         setLoading(false);
       }
@@ -135,95 +130,103 @@ const Estatisticas = () => {
     carregarDados();
   }, []);
 
-  const empresasAtivas = empresas.filter((empresa) => empresa.status === "ativa");
-  const empresasBloqueadas = empresas.filter((empresa) => empresa.status === "bloqueado");
-  const empresasPendentes = empresas.filter((empresa) => empresa.status === "pendente");
-  const mrr = stats?.mrr ?? empresasAtivas.reduce((total, empresa) => total + parseCurrency(empresa.valor), 0);
-  const ticketMedio = stats?.ticketMedio ?? (empresasAtivas.length ? mrr / empresasAtivas.length : 0);
+  const totalEmpresas = stats?.totalEmpresas ?? empresas.length;
+  const empresasAtivasCount =
+    stats?.empresasAtivas ?? empresas.filter((e) => e.status === "ativa").length;
+  const empresasPendentesCount =
+    stats?.empresasPendentes ?? empresas.filter((e) => e.status === "pendente").length;
+  const empresasBloqueadasCount =
+    stats?.empresasBloqueadas ??
+    empresas.filter((e) => e.status === "bloqueada" || e.status === "suspensa").length;
+
+  const mrrFormatted =
+    stats?.mrrFormatted ??
+    formatCurrency(
+      empresas
+        .filter((e) => e.status === "ativa")
+        .reduce((total, e) => total + e.valorMensalNum, 0),
+    );
+  const ticketMedioFormatted =
+    stats?.ticketMedioFormatted ??
+    formatCurrency(
+      empresasAtivasCount
+        ? empresas
+            .filter((e) => e.status === "ativa")
+            .reduce((total, e) => total + e.valorMensalNum, 0) / empresasAtivasCount
+        : 0,
+    );
+
   type PlanoData = { name: string; value: number; fill: string };
+  const planosPalette = ["#9333EA", "#3B82F6", "#06B6D4", "#F59E0B", "#10B981"];
   const planosData: PlanoData[] = stats?.planoDistribuicao?.length
-    ? stats.planoDistribuicao.map((p: any, idx: number) => ({
+    ? stats.planoDistribuicao.map((p, idx) => ({
         name: String(p.nome),
         value: Number(p.quantidade) || 0,
-        fill: ["#9333EA", "#3B82F6", "#06B6D4", "#F59E0B"][idx % 4],
+        fill: planosPalette[idx % planosPalette.length],
       }))
-    : [
-        { name: "Standart", value: empresas.filter((empresa) => empresa.plano?.includes("Standart") || empresa.plano?.includes("Start")).length, fill: "#9333EA" },
-        { name: "Profissional", value: empresas.filter((empresa) => empresa.plano?.includes("Profissional") || empresa.plano?.includes("Pro")).length, fill: "#3B82F6" },
-        { name: "Premium +", value: empresas.filter((empresa) => empresa.plano?.includes("Premium")).length, fill: "#06B6D4" },
-      ];
+    : [];
 
-  // Dados para o gráfico de crescimento de assinantes
-  const crescimentoData = [
-    { mes: "Anterior", assinantes: Math.max(0, empresas.length - 2) },
-    { mes: "Atual", assinantes: stats?.totalEmpresas ?? empresas.length },
-  ];
+  const crescimentoData = buildMonthlyGrowthSeries(empresas);
+  const mmrData = buildMonthlyRevenueSeries(faturas);
 
-  // Dados para o gráfico de movimentação de MMR
-  const mmrData = [
-    { dia: "Mês Anterior", vendas: mrr * 0.9, cancelamentos: 0 },
-    { dia: "Atual", vendas: mrr, cancelamentos: stats?.empresasBloqueadas ?? empresasBloqueadas.length },
-  ];
+  const periodoAtualLabel = new Date().toLocaleDateString("pt-BR", {
+    month: "long",
+    year: "numeric",
+  });
 
-  // Cards de KPIs
   const kpiCards = [
     {
       titulo: "MRR (Receita Mensal)",
-      valor: formatCurrency(mrr),
+      valor: mrrFormatted,
       icon: CurrencyDollarIcon,
       bgColor: "bg-orange-500",
-      percentual: "Empresas ativas",
-      trend: "neutral",
+      percentual: `${empresasAtivasCount} empresa(s) ativa(s)`,
     },
     {
       titulo: "Assinantes Ativos",
-      valor: String(empresasAtivas.length),
+      valor: String(empresasAtivasCount),
       icon: UsersIcon,
       bgColor: "bg-fuchsia-600",
-      percentual: "Licenças ativas",
-      trend: "neutral",
+      percentual: `de ${totalEmpresas} cadastrada(s)`,
     },
     {
       titulo: "Ticket Médio",
-      valor: formatCurrency(ticketMedio),
+      valor: ticketMedioFormatted,
       icon: ArrowTrendingUpIcon,
       bgColor: "bg-indigo-500",
-      percentual: "Média por licença ativa",
-      trend: "up",
+      percentual: "Média mensal por empresa ativa",
     },
     {
       titulo: "Solicitações Pendentes",
-      valor: String(empresasPendentes.length),
+      valor: String(empresasPendentesCount),
       icon: ExclamationTriangleIcon,
       bgColor: "bg-cyan-500",
-      percentual: `${empresasBloqueadas.length} bloqueadas`,
-      trend: "neutral",
+      percentual: `${empresasBloqueadasCount} bloqueada(s) · ${stats?.inadimplencia ?? 0} inadimplente(s)`,
     },
   ];
 
-  // Dados de acesso rápido com links
   const acessoRapido = [
     {
       titulo: "Gerenciar Licenças",
-      descricao: "Aprovar ou bloquear empresas",
+      descricao: "Consultar e gerenciar empresas",
       icon: ShieldCheckIcon,
       href: "/Admin",
     },
     {
       titulo: "Configurar Planos",
-      descricao: "Alterar preços e recursos",
+      descricao: "Alterar preços e módulos",
       icon: Cog6ToothIcon,
       href: "/Admin/gear",
     },
     {
       titulo: "Financeiro",
-      descricao: "Ver inadimplência e receita",
+      descricao: "Ver faturas e pagamentos",
       icon: CreditCardIcon,
       href: "/Admin/Receitas",
     },
     {
       titulo: "Aprovar Cadastros",
-      descricao: "Ver fila de solicitações",
+      descricao: "Ver fila de pendentes",
       icon: UserPlusIcon,
       href: "/Admin",
     },
@@ -234,10 +237,21 @@ const Estatisticas = () => {
       <div className="min-h-screen bg-gray-50 p-8">
         <div className="max-w-7xl mx-auto">
           {/* Título */}
-          <div className="mb-8">
-            <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1>
-            <p className="text-gray-600">Bem-vindo de Volta! Aqui está a visão geral do sistema GetsPro.</p>
+          <div className="mb-8 flex items-center justify-between">
+            <div>
+              <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1>
+              <p className="text-gray-600">
+                Visão geral real da plataforma baseada nas métricas e registros V2.
+              </p>
+            </div>
+            {loading && <span className="text-xs text-gray-500">Atualizando...</span>}
           </div>
+
+          {errorMsg && (
+            <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {errorMsg}
+            </div>
+          )}
 
           {/* KPI Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -253,11 +267,7 @@ const Estatisticas = () => {
                   </div>
                   <p className="text-sm font-medium opacity-90 pr-10">{card.titulo}</p>
                   <p className="text-3xl font-bold mt-2 tracking-tight">{card.valor}</p>
-                  <p className="text-xs mt-3 opacity-80 flex items-center gap-1">
-                    {card.trend === "up" && <span>↑</span>}
-                    {card.trend === "down" && <span>↓</span>}
-                    {card.percentual}
-                  </p>
+                  <p className="text-xs mt-3 opacity-80">{card.percentual}</p>
                 </div>
               );
             })}
@@ -270,43 +280,46 @@ const Estatisticas = () => {
               <CardHeader className="flex flex-row items-start justify-between space-y-0">
                 <div>
                   <CardTitle>Crescimento de Assinantes</CardTitle>
-                  <CardDescription>Evolução mensal de novos cadastros</CardDescription>
+                  <CardDescription>
+                    Evolução acumulada com base nas datas reais de cadastro
+                  </CardDescription>
                 </div>
-                <PeriodBadge>Março 2025</PeriodBadge>
+                <PeriodBadge>{periodoAtualLabel}</PeriodBadge>
               </CardHeader>
               <CardContent>
                 <div className="mb-4">
-                  <p className="text-3xl font-bold text-gray-900">{empresas.length}</p>
+                  <p className="text-3xl font-bold text-gray-900">{totalEmpresas}</p>
                   <p className="text-sm text-gray-500">Total cadastrado</p>
                 </div>
-                <ChartContainer config={crescimentoConfig} className="h-[280px] w-full">
-                  <AreaChart
-                    accessibilityLayer
-                    data={crescimentoData}
-                    margin={{ left: 12, right: 12 }}
-                  >
-                    <CartesianGrid vertical={false} />
-                    <XAxis
-                      dataKey="mes"
-                      tickLine={false}
-                      axisLine={false}
-                      tickMargin={8}
-                    />
-                    <YAxis tickLine={false} axisLine={false} />
-                    <ChartTooltip
-                      cursor={false}
-                      content={<ChartTooltipContent indicator="line" />}
-                    />
-                    <Area
-                      dataKey="assinantes"
-                      type="natural"
-                      fill="var(--color-assinantes)"
-                      fillOpacity={0.15}
-                      stroke="var(--color-assinantes)"
-                      strokeWidth={3}
-                    />
-                  </AreaChart>
-                </ChartContainer>
+                {crescimentoData.length > 0 ? (
+                  <ChartContainer config={crescimentoConfig} className="h-[280px] w-full">
+                    <AreaChart
+                      accessibilityLayer
+                      data={crescimentoData}
+                      margin={{ left: 12, right: 12 }}
+                    >
+                      <CartesianGrid vertical={false} />
+                      <XAxis dataKey="mes" tickLine={false} axisLine={false} tickMargin={8} />
+                      <YAxis tickLine={false} axisLine={false} />
+                      <ChartTooltip
+                        cursor={false}
+                        content={<ChartTooltipContent indicator="line" />}
+                      />
+                      <Area
+                        dataKey="assinantes"
+                        type="natural"
+                        fill="var(--color-assinantes)"
+                        fillOpacity={0.15}
+                        stroke="var(--color-assinantes)"
+                        strokeWidth={3}
+                      />
+                    </AreaChart>
+                  </ChartContainer>
+                ) : (
+                  <div className="flex h-[280px] items-center justify-center text-sm text-gray-500">
+                    Sem registros históricos suficientes para exibir série mensal.
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -316,70 +329,111 @@ const Estatisticas = () => {
                 <CardTitle>Clientes por Plano</CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="relative">
-                  <ChartContainer config={planosConfig} className="h-[230px] w-full">
-                    <RadialBarChart
-                      data={planosData}
-                      innerRadius="35%"
-                      outerRadius="100%"
-                      barSize={12}
-                      startAngle={90}
-                      endAngle={-270}
-                    >
-                      <ChartTooltip content={<ChartTooltipContent hideLabel />} />
-                      <RadialBar background={{ fill: "#f3f4f6" }} dataKey="value" cornerRadius={8} />
-                    </RadialBarChart>
-                  </ChartContainer>
-                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                    <span className="text-2xl font-bold text-gray-900">{empresas.length}</span>
-                  </div>
-                </div>
-                <div className="mt-4 space-y-2">
-                  {planosData.map((plano, index) => (
-                    <div key={index} className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: plano.fill }}></div>
-                        <span className="text-sm text-gray-700">{plano.name}</span>
+                {planosData.length > 0 ? (
+                  <>
+                    <div className="relative">
+                      <ChartContainer config={planosConfig} className="h-[230px] w-full">
+                        <RadialBarChart
+                          data={planosData}
+                          innerRadius="35%"
+                          outerRadius="100%"
+                          barSize={12}
+                          startAngle={90}
+                          endAngle={-270}
+                        >
+                          <ChartTooltip content={<ChartTooltipContent hideLabel />} />
+                          <RadialBar
+                            background={{ fill: "#f3f4f6" }}
+                            dataKey="value"
+                            cornerRadius={8}
+                          />
+                        </RadialBarChart>
+                      </ChartContainer>
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <span className="text-2xl font-bold text-gray-900">
+                          {totalEmpresas}
+                        </span>
                       </div>
-                      <span className="text-sm font-semibold text-gray-900">
-                        {empresas.length ? Math.round((plano.value / empresas.length) * 100) : 0}%
-                      </span>
                     </div>
-                  ))}
-                </div>
+                    <div className="mt-4 space-y-2">
+                      {planosData.map((plano, index) => (
+                        <div key={index} className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <div
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: plano.fill }}
+                            />
+                            <span className="text-sm text-gray-700">{plano.name}</span>
+                          </div>
+                          <span className="text-sm font-semibold text-gray-900">
+                            {plano.value} (
+                            {totalEmpresas
+                              ? Math.round((plano.value / totalEmpresas) * 100)
+                              : 0}
+                            %)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex h-[280px] items-center justify-center text-center text-sm text-gray-500">
+                    Nenhuma distribuição de planos disponível.
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
 
           {/* Gráficos - Segunda Linha */}
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-            {/* Movimentação de MMR */}
+            {/* Movimentação Financeira por Faturas */}
             <Card className="lg:col-span-3">
               <CardHeader className="flex flex-row items-start justify-between space-y-0">
                 <div>
-                  <CardTitle>Movimentação de MMR</CardTitle>
-                  <CardDescription>Novas vendas e cancelamentos</CardDescription>
+                  <CardTitle>Movimentação Financeira</CardTitle>
+                  <CardDescription>
+                    Valores recebidos e faturas vencidas agrupados por competência real
+                  </CardDescription>
                 </div>
-                <PeriodBadge>1-12 Dez, 2025</PeriodBadge>
+                <PeriodBadge>{periodoAtualLabel}</PeriodBadge>
               </CardHeader>
               <CardContent>
-                <p className="text-xs text-gray-400 mb-2">Vendas e cancelamentos de 1-12 Dez, 2025</p>
-                <ChartContainer config={mmrConfig} className="h-[280px] w-full">
-                  <BarChart accessibilityLayer data={mmrData} barGap={4}>
-                    <CartesianGrid vertical={false} />
-                    <XAxis dataKey="dia" tickLine={false} axisLine={false} tickMargin={8} />
-                    <YAxis tickLine={false} axisLine={false} />
-                    <ChartTooltip content={<ChartTooltipContent indicator="dot" />} />
-                    <Bar dataKey="vendas" fill="var(--color-vendas)" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                    <Bar dataKey="cancelamentos" fill="var(--color-cancelamentos)" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                  </BarChart>
-                </ChartContainer>
+                <p className="text-xs text-gray-400 mb-2">
+                  Baseado em faturas reais emitidas (GET /api/faturas).
+                </p>
+                {mmrData.length > 0 ? (
+                  <ChartContainer config={mmrConfig} className="h-[280px] w-full">
+                    <BarChart accessibilityLayer data={mmrData} barGap={4}>
+                      <CartesianGrid vertical={false} />
+                      <XAxis dataKey="mes" tickLine={false} axisLine={false} tickMargin={8} />
+                      <YAxis tickLine={false} axisLine={false} />
+                      <ChartTooltip content={<ChartTooltipContent indicator="dot" />} />
+                      <Bar
+                        dataKey="recebido"
+                        fill="var(--color-recebido)"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={18}
+                      />
+                      <Bar
+                        dataKey="vencido"
+                        fill="var(--color-vencido)"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={18}
+                      />
+                    </BarChart>
+                  </ChartContainer>
+                ) : (
+                  <div className="flex h-[280px] items-center justify-center text-sm text-gray-500">
+                    Nenhuma fatura registrada para compor série financeira mensal.
+                  </div>
+                )}
                 <div className="flex items-center gap-4 mt-3 text-xs text-gray-600">
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#22c55e]" /> Vendas
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#22c55e]" /> Recebido
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#ef4444]" /> Cancelamentos
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#ef4444]" /> Vencido
                   </span>
                 </div>
               </CardContent>
@@ -397,6 +451,7 @@ const Estatisticas = () => {
                     return (
                       <button
                         key={index}
+                        type="button"
                         onClick={() => router.push(item.href)}
                         className="w-full rounded-lg p-3 flex items-center gap-3 hover:bg-accent transition-colors text-left cursor-pointer"
                       >

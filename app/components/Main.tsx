@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { RadioGroup } from '@headlessui/react';
 import { CheckCircleIcon, CheckIcon } from '@heroicons/react/20/solid';
-import { api } from '@/lib/api';
+import { api, type ModuloCatalogoV2 } from '@/lib/api';
+import { buildPlanDisplayData, type PlanDisplayData } from '@/lib/checkout';
 
 /* ================= UTIL ================= */
 function classNames(...classes: (string | false | undefined)[]): string {
@@ -18,118 +19,62 @@ const frequencies = [
   { value: 'Ano' as const, label: 'Ano', priceSuffix: '/Ano' },
 ];
 
-interface Tier {
-  name: string
-  id: string
-  price: { Mês: string; Ano: string }
-  description: string
-  features: string[]
-  popular?: boolean
-}
-
-const tiers: Tier[] = [
-  {
-    name: 'Standart',
-    id: 'standard',
-    price: { Mês: 'R$69,90', Ano: 'R$ 671,04' },
-    description: 'Para começar agora.',
-    features: [
-      '1 Usuário',
-      'Até 500 Notas/mês',
-      'Gestão de Vendas (PDV)',
-      'Relatórios Básicos',
-      'Suporte WhatsApp',
-      'Módulos Personalizados',
-    ],
-    popular: false,
-  },
-  {
-    name: 'Profissional',
-    id: 'professional',
-    price: { Mês: 'R$129,90', Ano: 'R$ 1.247,04' },
-    description: 'Para quem quer crescer.',
-    features: [
-      '3 Usuários',
-      'Notas Ilimitadas',
-      'Gestão de Estoque Avançada',
-      'Módulos Personalizados',
-      'Suporte 24 Horas',
-      'Controle Financeiro',
-    ],
-    popular: true,
-  },
-  {
-    name: 'Premium +',
-    id: 'premium',
-    price: { Mês: 'R$249,90', Ano: 'R$ 2.399,04' },
-    description: 'Para gestão e consultoria.',
-    features: [
-      'Usuários Ilimitados',
-      'Multi-lojas',
-      'API de Integração',
-      'Consultoria de Negócios',
-      'Gráficos Avançados',
-      'Módulos Personalizados',
-    ],
-    popular: false,
-  },
-];
-
-function formatPriceObject(precoStr: string, priceAnoStr?: string) {
-  const clean = (precoStr || "").replace("R$", "").replace(/\s/g, "").replace(",", ".");
-  const val = parseFloat(clean);
-  const mes = isNaN(val) ? precoStr : `R$${val.toFixed(2).replace(".", ",")}`;
-
-  if (priceAnoStr) {
-    return { Mês: mes, Ano: priceAnoStr };
-  }
-  const valAno = isNaN(val) ? 0 : val * 12 * 0.8;
-  const ano = isNaN(val) ? precoStr : `R$ ${valAno.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  return { Mês: mes, Ano: ano };
-}
-
 /* ================= COMPONENT ================= */
 export default function Main() {
   const router = useRouter();
   const [frequency, setFrequency] = useState(frequencies[0]);
-  const [displayTiers, setDisplayTiers] = useState<Tier[]>(tiers);
-  const [selectedPlan, setSelectedPlan] = useState<Tier>(tiers[1]);
+  const [displayTiers, setDisplayTiers] = useState<PlanDisplayData[]>([]);
+  const [selectedPlan, setSelectedPlan] = useState<PlanDisplayData | null>(null);
+  const [planosLoading, setPlanosLoading] = useState(true);
+  const [planosError, setPlanosError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api.planos.list()
-      .then((apiPlanos) => {
-        if (apiPlanos && Array.isArray(apiPlanos) && apiPlanos.length > 0) {
-          const mapped: Tier[] = apiPlanos.map((p: any) => {
-            const mensalVal = Number(p.preco_mensal) || 0;
-            const anualVal = Number(p.preco_anual) || (mensalVal * 12 * 0.8);
-            const features = typeof p.recursos === 'string'
-              ? p.recursos.split(/[,•\n]/).map((r: string) => r.trim()).filter(Boolean)
-              : Array.isArray(p.recursos)
-              ? p.recursos
-              : ['Suporte Especializado', 'Módulos Personalizados'];
+  const loadPlanos = useCallback(async () => {
+    setPlanosLoading(true);
+    setPlanosError(null);
+    try {
+      const apiPlanos = await api.planos.list();
+      if (!Array.isArray(apiPlanos) || apiPlanos.length === 0) {
+        setDisplayTiers([]);
+        setSelectedPlan(null);
+        setPlanosError('Nenhum plano disponível no catálogo no momento.');
+        return;
+      }
 
-            return {
-              id: p.id,
-              name: p.nome,
-              price: {
-                Mês: `R$${mensalVal.toFixed(2).replace('.', ',')}`,
-                Ano: `R$ ${anualVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-              },
-              description: p.descricao || (p.nome?.toLowerCase().includes('stand') ? 'Para começar agora.' : p.nome?.toLowerCase().includes('prem') ? 'Para gestão e consultoria.' : 'Para quem quer crescer.'),
-              features: features.length > 0 ? features : ['Recursos Inclusos'],
-              popular: p.popular !== undefined ? Boolean(p.popular) : (p.destaque !== undefined ? Boolean(p.destaque) : false),
-            };
-          });
-          setDisplayTiers(mapped);
-          const popularOrFirst = mapped.find((m) => m.popular) || mapped[0];
-          if (popularOrFirst) setSelectedPlan(popularOrFirst);
-        }
-      })
-      .catch((err) => console.debug('Usando planos padrão na landing page:', err));
+      const needsCatalog = apiPlanos.some(
+        (p) =>
+          Array.isArray(p.modulos_inclusos) &&
+          p.modulos_inclusos.length > 0 &&
+          (!Array.isArray(p.modulos_detalhes) || p.modulos_detalhes.length === 0),
+      );
+      let catalogo: ModuloCatalogoV2[] = [];
+      if (needsCatalog) {
+        catalogo = await api.modelos.listarCatalogo().catch(() => []);
+      }
+
+      const sorted = [...apiPlanos].sort(
+        (a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0),
+      );
+      const mapped = sorted.map((p) => buildPlanDisplayData(p, catalogo));
+      setDisplayTiers(mapped);
+      const popularOrFirst = mapped.find((m) => m.recommended) || mapped[0] || null;
+      setSelectedPlan(popularOrFirst);
+    } catch (err: any) {
+      setDisplayTiers([]);
+      setSelectedPlan(null);
+      setPlanosError(err?.message || 'Não foi possível carregar os planos disponíveis.');
+    } finally {
+      setPlanosLoading(false);
+    }
   }, []);
 
-  const handleSelectPlan = (tier: Tier) => {
-    router.push(`/register?plan=${tier.id}&frequency=${frequency.value}`);
+  useEffect(() => {
+    loadPlanos();
+  }, [loadPlanos]);
+
+  const handleSelectPlan = (tier: PlanDisplayData) => {
+    router.push(
+      `/register?plan=${encodeURIComponent(tier.id)}&frequency=${encodeURIComponent(frequency.value)}`,
+    );
   };
 
   return (
@@ -223,95 +168,116 @@ export default function Main() {
 
           {/* Cards */}
           <div className="mx-auto mt-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 justify-items-center">
-            {displayTiers.map((tier) => {
-              const isSelected = selectedPlan.id === tier.id;
+            {planosLoading && (
+              <div className="col-span-full py-12 text-center text-gray-500 font-medium">
+                Carregando planos disponíveis...
+              </div>
+            )}
 
-              return (
-                <div
-                  key={tier.id}
-                  onClick={() => setSelectedPlan(tier)}
-                  className={classNames(
-                    isSelected
-                      ? 'bg-[#00218F] text-white ring-2 ring-[#00218F] shadow-xl'
-                      : 'bg-white text-gray-900 ring-1 ring-gray-200',
-                    `
-                      relative
-                      cursor-pointer
-                      rounded-[14px]
-                      p-6 sm:p-8
-                      transition-all
-                      duration-300
-                      w-full
-                      max-w-[384px]
-                      min-h-[680px]
-                      flex
-                      flex-col
-                    `,
-                  )}
+            {!planosLoading && planosError && (
+              <div className="col-span-full max-w-md w-full rounded-[14px] border border-red-200 bg-red-50 p-6 text-center text-red-700">
+                <p className="font-semibold">{planosError}</p>
+                <button
+                  type="button"
+                  onClick={loadPlanos}
+                  className="mt-4 rounded-xl bg-[#00218F] px-5 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 cursor-pointer"
                 >
-                  {tier.popular && (
-                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#39FF14] text-[#0B0B3B] text-xs font-extrabold px-3 py-1 rounded-full shadow-md uppercase tracking-wider">
-                      Mais Popular
-                    </div>
-                  )}
+                  Tentar novamente
+                </button>
+              </div>
+            )}
 
-                  {/* Título */}
-                  <h3 className="text-2xl font-semibold text-center mt-2">{tier.name}</h3>
+            {!planosLoading &&
+              !planosError &&
+              displayTiers.map((tier) => {
+                const isSelected = selectedPlan?.id === tier.id;
 
-                  {/* Descrição */}
-                  <p
+                return (
+                  <div
+                    key={tier.id}
+                    onClick={() => setSelectedPlan(tier)}
                     className={classNames(
-                      'mt-6 text-center',
-                      isSelected ? 'text-white/90' : 'text-gray-600',
+                      isSelected
+                        ? 'bg-[#00218F] text-white ring-2 ring-[#00218F] shadow-xl'
+                        : 'bg-white text-gray-900 ring-1 ring-gray-200',
+                      `
+                        relative
+                        cursor-pointer
+                        rounded-[14px]
+                        p-6 sm:p-8
+                        transition-all
+                        duration-300
+                        w-full
+                        max-w-[384px]
+                        min-h-[680px]
+                        flex
+                        flex-col
+                      `,
                     )}
                   >
-                    {tier.description}
-                  </p>
+                    {tier.recommended && (
+                      <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#39FF14] text-[#0B0B3B] text-xs font-extrabold px-3 py-1 rounded-full shadow-md uppercase tracking-wider">
+                        Mais Popular
+                      </div>
+                    )}
 
-                  {/* Preço */}
-                  <p className="mt-8 text-3xl sm:text-4xl font-bold text-center">
-                    {tier.price[frequency.value]}
-                    <span
+                    {/* Título */}
+                    <h3 className="text-2xl font-semibold text-center mt-2">{tier.name}</h3>
+
+                    {/* Descrição */}
+                    <p
                       className={classNames(
-                        'ml-1 text-sm',
-                        isSelected ? 'text-white/70' : 'text-gray-500',
+                        'mt-6 text-center',
+                        isSelected ? 'text-white/90' : 'text-gray-600',
                       )}
                     >
-                      {frequency.priceSuffix}
-                    </span>
-                  </p>
+                      {tier.description}
+                    </p>
 
-                  {/* Botão */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSelectPlan(tier);
-                    }}
-                    className={classNames(
-                      isSelected ? 'bg-white text-[#0B0B3B]' : 'bg-[#00218F] text-white',
-                      'mt-8 w-full rounded-xl py-3 text-sm font-semibold transition hover:scale-[1.02]',
-                    )}
-                  >
-                    {isSelected ? 'Continuar com este plano' : 'Selecionar Plano'}
-                  </button>
+                    {/* Preço */}
+                    <p className="mt-8 text-3xl sm:text-4xl font-bold text-center">
+                      {tier.priceFormatted[frequency.value]}
+                      <span
+                        className={classNames(
+                          'ml-1 text-sm',
+                          isSelected ? 'text-white/70' : 'text-gray-500',
+                        )}
+                      >
+                        {frequency.priceSuffix}
+                      </span>
+                    </p>
 
-                  {/* Features */}
-                  <ul className="mt-8 space-y-3 text-base flex-1">
-                    {tier.features.map((feature) => (
-                      <li key={feature} className="flex gap-3">
-                        <CheckIcon
-                          className={classNames(
-                            'h-5 w-5',
-                            isSelected ? 'text-white' : 'text-indigo-600',
-                          )}
-                        />
-                        {feature}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              );
-            })}
+                    {/* Botão */}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectPlan(tier);
+                      }}
+                      className={classNames(
+                        isSelected ? 'bg-white text-[#0B0B3B]' : 'bg-[#00218F] text-white',
+                        'mt-8 w-full rounded-xl py-3 text-sm font-semibold transition hover:scale-[1.02]',
+                      )}
+                    >
+                      {isSelected ? 'Continuar com este plano' : 'Selecionar Plano'}
+                    </button>
+
+                    {/* Features */}
+                    <ul className="mt-8 space-y-3 text-base flex-1">
+                      {tier.features.map((feature, idx) => (
+                        <li key={`${tier.id}-${idx}-${feature}`} className="flex gap-3">
+                          <CheckIcon
+                            className={classNames(
+                              'h-5 w-5',
+                              isSelected ? 'text-white' : 'text-indigo-600',
+                            )}
+                          />
+                          {feature}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
           </div>
         </div>
       </section>

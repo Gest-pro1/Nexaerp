@@ -1,34 +1,39 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
-function parseJwtPayload(token: string): Record<string, any> | null {
+export function parseJwtPayload(token: string): Record<string, any> | null {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
     const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
     const json = atob(padded);
-    return JSON.parse(json);
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
   }
 }
 
-function isTokenStructurallyValid(token?: string): boolean {
+export function isTokenStructurallyValid(token?: string): boolean {
   if (!token || token.trim().length < 16) return false;
-  const payload = parseJwtPayload(token);
-  if (payload && typeof payload.exp === 'number') {
-    if (payload.exp * 1000 <= Date.now()) {
-      return false;
-    }
+  const payload = parseJwtPayload(token.trim());
+  if (!payload) return false;
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    return false;
   }
-  return true;
+  return payload.exp * 1000 > Date.now();
 }
 
+/**
+ * Pré-checagem estrutural na borda (apenas presença e expiração nominal de token).
+ * A autorização definitiva (actorTipo, status de empresa, primeiro acesso e sessão ativa)
+ * ocorre no Backend V2 (`GET /api/auth/me` e guards de rota). Não lê `app_metadata.role`.
+ */
 export function middleware(request: NextRequest) {
   const token =
     request.cookies.get('nexaerp_token')?.value ||
-    request.headers.get('authorization')?.replace('Bearer ', '');
+    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
 
   const pathname = request.nextUrl.pathname;
   const isProtectedRoute =
@@ -40,15 +45,6 @@ export function middleware(request: NextRequest) {
     const loginUrl = new URL('/login', request.url);
     loginUrl.searchParams.set('redirect', pathname);
     return NextResponse.redirect(loginUrl);
-  }
-
-  // NEXA-SEC-008: Se a rota for /Admin e o payload JWT indicar explicitamente app_metadata.role != 'admin', redirecionar
-  if (pathname.startsWith('/Admin') && token) {
-    const payload = parseJwtPayload(token);
-    const appRole = payload?.app_metadata?.role;
-    if (appRole && appRole !== 'admin') {
-      return NextResponse.redirect(new URL('/menu-modulos', request.url));
-    }
   }
 
   return NextResponse.next();

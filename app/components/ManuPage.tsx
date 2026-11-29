@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { getUser, logout } from '@/lib/auth';
+import { clearAuth, type PlatformAdminUser } from '@/lib/auth';
+import { getInitialsFromName, mapAdminNivelLabel } from '@/lib/admin-data';
+import { performLogout, subscribeToAuthEvents, verifySession } from '@/lib/session';
 import { useEffect, type ReactNode } from "react";
 import { useState } from "react";
 import {
@@ -40,16 +42,53 @@ interface AdminLayoutProps {
 
 export default function AdminLayout({ children, notificacoes = 0 }: AdminLayoutProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [user, setUser] = useState<{ name?: string; nome?: string; email?: string } | null>(null);
+  const [authState, setAuthState] = useState<'checking' | 'authorized' | 'denied'>('checking');
+  const [user, setUser] = useState<PlatformAdminUser | null>(null);
   const pathname = usePathname();
   const router = useRouter();
 
   useEffect(() => {
-    const currentUser = getUser();
-    setUser(currentUser);
-    if (currentUser && currentUser.role && currentUser.role !== 'admin') {
-      router.replace('/menu-modulos');
-    }
+    let isMounted = true;
+
+    const unsubscribe = subscribeToAuthEvents((event) => {
+      if (!isMounted) return;
+      if (event.type === 'unauthorized') {
+        setAuthState('denied');
+        clearAuth();
+        router.replace('/login?reason=session_expired');
+      } else if (event.type === 'password_change_required') {
+        setAuthState('denied');
+        router.replace('/login/primeiro-acesso?mode=authenticated');
+      }
+    });
+
+    verifySession().then((res) => {
+      if (!isMounted) return;
+
+      if (res.status === 'authenticated_admin') {
+        setUser(res.user);
+        setAuthState('authorized');
+        return;
+      }
+
+      setAuthState('denied');
+
+      if (res.status === 'unauthenticated') {
+        clearAuth();
+        router.replace('/login?reason=session_expired');
+      } else if (res.status === 'password_change_required') {
+        router.replace('/login/primeiro-acesso?mode=authenticated');
+      } else if (res.status === 'authenticated_tenant') {
+        router.replace('/menu-modulos');
+      } else {
+        router.replace('/login?reason=forbidden');
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, [router]);
 
   // Trava o scroll do body quando o menu mobile está aberto
@@ -72,6 +111,14 @@ export default function AdminLayout({ children, notificacoes = 0 }: AdminLayoutP
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  if (authState !== 'authorized') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50 text-sm text-gray-500">
+        Validando acesso administrativo...
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-gray-50">
@@ -126,10 +173,10 @@ export default function AdminLayout({ children, notificacoes = 0 }: AdminLayoutP
 
             {configuration.map((item) => {
               const isCurrent = pathname === item.href;
-              const handleClick = (e: React.MouseEvent) => {
+              const handleClick = async (e: React.MouseEvent) => {
                 if (item.name === "Sair") {
                   e.preventDefault();
-                  logout();
+                  await performLogout();
                   router.push('/login');
                 } else {
                   setIsMenuOpen(false);
@@ -201,17 +248,23 @@ export default function AdminLayout({ children, notificacoes = 0 }: AdminLayoutP
 
             <div className="flex min-w-0 items-center gap-3">
               <div className="hidden min-w-0 text-right text-black sm:block">
-                <p className="truncate text-sm font-medium">
-                  ADIM
-                </p>
+                <div className="flex items-center justify-end gap-1.5">
+                  <p className="truncate text-sm font-medium">
+                    {user?.nome || "Administrador"}
+                  </p>
+                  <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-blue-700">
+                    {mapAdminNivelLabel(user?.nivel)}
+                  </span>
+                </div>
                 <p className="truncate text-xs font-light opacity-80">{user?.email || ""}</p>
               </div>
 
-              <img
-                src="https://i.pravatar.cc/40"
-                className="h-10 w-10 shrink-0 rounded-full"
-                alt="Usuário"
-              />
+              <div
+                aria-label="Avatar do administrador"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1E40AF] text-sm font-semibold text-white"
+              >
+                {getInitialsFromName(user?.nome)}
+              </div>
               <ChevronDownIcon className="h-4 w-4 shrink-0 text-gray-600" />
             </div>
           </div>

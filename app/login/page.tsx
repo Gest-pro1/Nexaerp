@@ -1,10 +1,18 @@
 "use client";
 
-import React, { useState, ChangeEvent } from "react";
+import React, { useEffect, useState, ChangeEvent } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { api } from '@/lib/api';
-import { saveAuth, setUserModule } from '@/lib/auth';
+import {
+  clearAuth,
+  isEmpresaAtiva,
+  isPlatformAdmin,
+  isTenantUser,
+  isValidAuthUserV2,
+  requiresPasswordChange,
+  saveAuth,
+} from '@/lib/auth';
 
 
 export default function LoginPage() {
@@ -14,6 +22,18 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [keepConnected, setKeepConnected] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const reason = new URLSearchParams(window.location.search).get('reason');
+    if (reason === 'session_expired') {
+      setError('Sua sessão expirou ou foi encerrada. Faça login novamente.');
+    } else if (reason === 'company_blocked') {
+      setError('Acesso bloqueado: verifique o status da sua empresa ou conclua a ativação.');
+    } else if (reason === 'forbidden') {
+      setError('Acesso não autorizado para o perfil autenticado.');
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,45 +50,46 @@ export default function LoginPage() {
 
     try {
       setIsLoading(true);
+      clearAuth();
       const result = await api.auth.login(email, password);
-      const token = result?.access_token || (result as any)?.token;
-      if (token) {
-        saveAuth(token, result.user);
+      const token = result?.access_token;
+
+      if (!token || !isValidAuthUserV2(result?.user)) {
+        clearAuth();
+        setError('Resposta de autenticação inválida. Tente novamente.');
+        return;
       }
 
-      const userModule =
-        result?.user?.tipo_negocio ||
-        (result?.user as any)?.tipoNegocio ||
-        (result?.user as any)?.modulo ||
-        (result?.user as any)?.segmento ||
-        (result?.user as any)?.empresa?.tipo_negocio;
+      saveAuth(token, result.user);
 
-      if (userModule) {
-        setUserModule(userModule);
-      }
-
-      const isPrimeiroAcesso =
-        result?.primeiroAcessoObrigatorio === true ||
-        result?.force_password_change === true ||
-        result?.password_status === 'TEMPORARY' ||
-        result?.user?.first_access_required === true ||
-        result?.user?.primeiroAcessoObrigatorio === true;
-
-      if (isPrimeiroAcesso) {
+      if (requiresPasswordChange(result) || requiresPasswordChange(result.user)) {
+        const targetEmail = result.user.email || email.trim();
         router.push(
-          `/login/reset-password?primeiroAcesso=true&email=${encodeURIComponent(email)}&modulo=${encodeURIComponent(userModule || '')}`
+          `/login/primeiro-acesso?mode=authenticated&email=${encodeURIComponent(targetEmail)}`
         );
         return;
       }
 
-      const role = (result?.user?.role || '').toLowerCase();
-      if (role === 'admin' || role === 'superadmin') {
+      if (isPlatformAdmin(result.user)) {
         router.push('/Admin');
-      } else {
-        router.push('/menu-modulos');
+        return;
       }
+
+      if (isTenantUser(result.user)) {
+        if (!isEmpresaAtiva(result.user)) {
+          clearAuth();
+          setError('Acesso bloqueado: sua empresa não está ativa.');
+          return;
+        }
+        router.push('/menu-modulos');
+        return;
+      }
+
+      clearAuth();
+      setError('Conta sem vínculo de acesso válido na plataforma.');
     } catch (err: any) {
-      setError(err.message || 'Email ou senha inválidos');
+      clearAuth();
+      setError(err?.message || 'Email ou senha inválidos');
     } finally {
       setIsLoading(false);
     }

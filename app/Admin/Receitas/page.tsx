@@ -5,15 +5,12 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
-  ReferenceDot,
-  ReferenceLine,
   XAxis,
   YAxis,
 } from "recharts";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -31,44 +28,57 @@ import {
   CalendarIcon,
   EllipsisHorizontalIcon,
 } from "@heroicons/react/24/outline";
-import { api } from "@/lib/api";
 import {
-  ADMIN_DATA_UPDATED_EVENT,
+  api,
+  type AdminStatsV2,
+  type FaturaAdminV2,
+  type PagamentoAdminV2,
+  type StatusFaturaCodigoV2,
+} from "@/lib/api";
+import {
+  buildMonthlyRevenueSeries,
   formatCurrency,
-  parseCurrency,
-  type EmpresaAdmin,
+  formatDateBR,
+  mapStatusFaturaLabel,
+  summarizeFaturasFinanceiro,
 } from "../../../lib/admin-data";
 
-// Badge de período, estilo "dropdown" (Select/Popover trigger do shadcn/ui)
 const PeriodBadge = ({ children }: { children: React.ReactNode }) => (
-  <button className="flex items-center gap-2 text-xs font-medium text-muted-foreground border rounded-md px-3 py-1.5 hover:bg-accent transition-colors">
+  <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground border rounded-md px-3 py-1.5">
     <CalendarIcon className="w-3.5 h-3.5" />
     {children}
-  </button>
+  </span>
 );
 
-// Badge de status das mensalidades
-const StatusBadge = ({ status }: { status: "Pago" | "Atrasado" | "Aguardando" }) => {
+const StatusBadge = ({ codigo }: { codigo?: StatusFaturaCodigoV2 | string | null }) => {
+  const norm = (codigo || "aberta").toLowerCase();
   const styles: Record<string, string> = {
-    Pago: "bg-emerald-100 text-emerald-700",
-    Atrasado: "bg-red-100 text-red-600",
-    Aguardando: "bg-amber-100 text-amber-700",
+    paga: "bg-emerald-100 text-emerald-700",
+    vencida: "bg-red-100 text-red-600",
+    aberta: "bg-amber-100 text-amber-700",
+    cancelada: "bg-gray-100 text-gray-600",
+    estornada: "bg-purple-100 text-purple-700",
   };
   return (
-    <span className={`inline-flex px-3 py-1 rounded-full text-xs font-semibold ${styles[status]}`}>
-      {status}
+    <span
+      className={`inline-flex px-3 py-1 rounded-full text-xs font-semibold ${
+        styles[norm] || "bg-gray-100 text-gray-700"
+      }`}
+    >
+      {mapStatusFaturaLabel(norm)}
     </span>
   );
 };
 
-// Barra de progresso simples, colorida por métrica
 const ProgressBar = ({ value, color }: { value: number; color: string }) => (
   <div className="h-1.5 w-full rounded-full bg-gray-100 overflow-hidden">
-    <div className="h-full rounded-full" style={{ width: `${value}%`, backgroundColor: color }} />
+    <div
+      className="h-full rounded-full"
+      style={{ width: `${Math.min(100, Math.max(0, value))}%`, backgroundColor: color }}
+    />
   </div>
 );
 
-// Avatar circular simples para as empresas da tabela
 const CompanyAvatar = ({ letter, color }: { letter: string; color: string }) => (
   <div
     className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
@@ -78,64 +88,59 @@ const CompanyAvatar = ({ letter, color }: { letter: string; color: string }) => 
   </div>
 );
 
-// Config do gráfico de Evolução Receita x Custos
 const evolucaoConfig = {
-  receita: {
-    label: "Receita",
+  recebido: {
+    label: "Recebido",
     color: "#4c1d95",
   },
-  custos: {
-    label: "Custos",
-    color: "#c4b5fd",
+  vencido: {
+    label: "Vencido",
+    color: "#ef4444",
   },
 } satisfies ChartConfig;
 
 const Receita = () => {
-  const [empresas, setEmpresas] = useState<EmpresaAdmin[]>([]);
-  const [stats, setStats] = useState<any>(null);
+  const [faturas, setFaturas] = useState<FaturaAdminV2[]>([]);
+  const [pagamentos, setPagamentos] = useState<PagamentoAdminV2[]>([]);
+  const [stats, setStats] = useState<AdminStatsV2 | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const carregarDados = async () => {
       try {
         setLoading(true);
-        const [statsData, empresasRes] = await Promise.allSettled([
+        setErrorMsg(null);
+
+        const [statsRes, faturasRes, pagamentosRes] = await Promise.allSettled([
           api.admin.stats(),
-          api.empresas.list({ limit: 100 }),
+          api.faturas.listarTodasAdmin({ limit: 100 }),
+          api.pagamentos.list({ limit: 100 }),
         ]);
 
-        if (statsData.status === "fulfilled") {
-          setStats(statsData.value);
+        const errs: string[] = [];
+
+        if (statsRes.status === "fulfilled" && statsRes.value) {
+          setStats(statsRes.value);
+        } else if (statsRes.status === "rejected") {
+          errs.push(statsRes.reason?.message || "Falha ao carregar métricas.");
         }
 
-        if (empresasRes.status === "fulfilled" && empresasRes.value?.data) {
-          const mapped: EmpresaAdmin[] = empresasRes.value.data.map((e: any) => {
-            const raw = (e.status || "").toLowerCase();
-            let status: EmpresaAdmin["status"] = "pendente";
-            if (raw === "ativa" || raw === "active" || raw === "ativo") status = "ativa";
-            else if (raw === "bloqueado" || raw === "blocked") status = "bloqueado";
-            else if (raw === "inativa" || raw === "inactive" || raw === "suspended") status = "inativa";
-
-            return {
-              id: e.id,
-              nome: e.razao_social,
-              cnpj: e.cnpj,
-              plano: e.planos?.nome || e.plano_id || "Profissional",
-              responsavel: e.responsavel_nome,
-              email: e.email,
-              status,
-              dataCobranca: e.data_cobranca ? new Date(e.data_cobranca).toLocaleDateString("pt-BR") : "10/09/2026",
-              valor: `R$ ${(e.planos?.preco_mensal || 129.9).toFixed(2).replace(".", ",")}`,
-              cor: "bg-purple-600",
-              cidade: e.cidade,
-              uf: e.uf,
-              telefone: e.telefone,
-            };
-          });
-          setEmpresas(mapped);
+        if (faturasRes.status === "fulfilled" && Array.isArray(faturasRes.value?.data)) {
+          setFaturas(faturasRes.value.data);
+        } else if (faturasRes.status === "rejected") {
+          errs.push(faturasRes.reason?.message || "Falha ao carregar faturas.");
         }
-      } catch (err) {
-        console.error("Erro ao carregar receitas:", err);
+
+        if (pagamentosRes.status === "fulfilled" && Array.isArray(pagamentosRes.value?.data)) {
+          setPagamentos(pagamentosRes.value.data);
+        }
+
+        if (errs.length > 0) {
+          setErrorMsg(errs.join(" | "));
+        }
+      } catch (err: any) {
+        setErrorMsg(err?.message || "Erro ao carregar dados financeiros.");
       } finally {
         setLoading(false);
       }
@@ -144,116 +149,122 @@ const Receita = () => {
     carregarDados();
   }, []);
 
-  const ativas = empresas.filter((empresa) => empresa.status === "ativa");
-  const pendentes = empresas.filter((empresa) => empresa.status === "pendente");
-  const bloqueadas = empresas.filter((empresa) => empresa.status === "bloqueado");
-  const receitaConfirmada = stats?.mrr ?? ativas.reduce((total, empresa) => total + parseCurrency(empresa.valor), 0);
-  const aReceber = pendentes.reduce((total, empresa) => total + parseCurrency(empresa.valor), 0);
-  const inadimplencia = bloqueadas.reduce((total, empresa) => total + parseCurrency(empresa.valor), 0);
-  const projecaoTotal = receitaConfirmada + aReceber;
+  const resumo = summarizeFaturasFinanceiro(faturas);
+  const evolucaoData = buildMonthlyRevenueSeries(faturas);
+  const mrrAtual = stats?.mrr ?? 0;
 
-  const evolucaoData = [
-    { dia: 1, receita: receitaConfirmada * 0.4, custos: inadimplencia * 0.3 },
-    { dia: 15, receita: receitaConfirmada * 0.8, custos: inadimplencia * 0.6 },
-    { dia: 30, receita: projecaoTotal, custos: inadimplencia },
-  ];
+  const pagamentosAprovadosCount = pagamentos.filter((p) => {
+    const code = (p.status_pagamento?.codigo || "").toLowerCase();
+    return code === "aprovado" || code === "pago";
+  }).length;
 
-  // Cards de KPIs
+  const periodoAtualLabel = new Date().toLocaleDateString("pt-BR", {
+    month: "long",
+    year: "numeric",
+  });
+
   const kpiCards = [
     {
       titulo: "Receita Confirmada",
-      valor: formatCurrency(receitaConfirmada),
+      valor: formatCurrency(resumo.receitaPaga),
       icon: CheckCircleIcon,
       bgColor: "bg-orange-500",
-      percentual: "Pagamentos realizados este mês",
+      percentual: `${pagamentosAprovadosCount} pagamento(s) aprovado(s)`,
     },
     {
       titulo: "A Receber",
-      valor: formatCurrency(aReceber),
+      valor: formatCurrency(resumo.aReceber),
       icon: ClockIcon,
       bgColor: "bg-fuchsia-600",
-      percentual: "Boletos/Faturas emitidos",
+      percentual: "Faturas em aberto no sistema",
     },
     {
       titulo: "Inadimplência",
-      valor: formatCurrency(inadimplencia),
+      valor: formatCurrency(resumo.vencido),
       icon: ExclamationCircleIcon,
       bgColor: "bg-indigo-500",
-      percentual: "Vencidos há mais de 5 dias",
+      percentual: "Faturas com status vencido",
     },
     {
-      titulo: "Projeção Total",
-      valor: formatCurrency(projecaoTotal),
+      titulo: "MRR Atual",
+      valor: stats?.mrrFormatted ?? formatCurrency(mrrAtual),
       icon: CreditCardIcon,
       bgColor: "bg-cyan-500",
-      percentual: "Potencial total do mês",
+      percentual: "Receita mensal recorrente (Backend V2)",
     },
   ];
 
-  // Indicadores de saúde financeira
+  const baseTotal = resumo.receitaPaga + resumo.aReceber + resumo.vencido;
   const saudeFinanceira = [
     {
-      titulo: "Meta de MMR",
-      variacao: "+12% vs mês anterior",
-      descricao: "84% da meta atingida",
-      valor: formatCurrency(projecaoTotal),
-      progresso: projecaoTotal ? Math.min(100, Math.round((receitaConfirmada / projecaoTotal) * 100)) : 0,
+      titulo: "Taxa de Recebimento",
+      variacao: `${resumo.taxaRecebimento}% liquidado`,
+      descricao: "Faturas pagas sobre cobráveis",
+      valor: `${resumo.taxaRecebimento}%`,
+      progresso: resumo.taxaRecebimento,
       cor: "#4338ca",
     },
     {
-      titulo: "Entradas",
-      variacao: "+8% vs mês anterior",
-      descricao: "Assinaturas + Taxas",
-      valor: formatCurrency(receitaConfirmada),
-      progresso: projecaoTotal ? Math.min(100, Math.round((receitaConfirmada / projecaoTotal) * 100)) : 0,
+      titulo: "Entradas Confirmadas",
+      variacao: `${faturas.filter((f) => f.status_fatura?.codigo === "paga").length} fatura(s)`,
+      descricao: "Somatório real de faturas pagas",
+      valor: formatCurrency(resumo.receitaPaga),
+      progresso: baseTotal ? Math.round((resumo.receitaPaga / baseTotal) * 100) : 0,
       cor: "#22c55e",
     },
     {
-      titulo: "Custos",
-      variacao: "-2% vs mês anterior",
-      descricao: "Servidores + Api",
-      valor: formatCurrency(inadimplencia),
-      progresso: projecaoTotal ? Math.min(100, Math.round((inadimplencia / projecaoTotal) * 100)) : 0,
+      titulo: "Faturas Vencidas",
+      variacao: `${faturas.filter((f) => f.status_fatura?.codigo === "vencida").length} fatura(s)`,
+      descricao: "Pendências em atraso",
+      valor: formatCurrency(resumo.vencido),
+      progresso: baseTotal ? Math.round((resumo.vencido / baseTotal) * 100) : 0,
       cor: "#ef4444",
     },
     {
-      titulo: "Lucro Líquido",
-      variacao: "+5% vs last month",
-      descricao: "Margem: 40%",
-      valor: formatCurrency(receitaConfirmada - inadimplencia),
-      progresso: projecaoTotal ? Math.min(100, Math.round(((receitaConfirmada - inadimplencia) / projecaoTotal) * 100)) : 0,
+      titulo: "Ticket Médio (MRR)",
+      variacao: `${stats?.empresasAtivas ?? 0} empresa(s) ativa(s)`,
+      descricao: "Metas/custos não possuem API V2",
+      valor: stats?.ticketMedioFormatted ?? formatCurrency(0),
+      progresso: mrrAtual > 0 ? 100 : 0,
       cor: "#3b82f6",
     },
   ];
 
-  // Últimas mensalidades cobradas
-  const mensalidades: {
-    empresa: string;
-    letra: string;
-    cor: string;
-    plano: string;
-    vencimento: string;
-    valor: string;
-    status: "Pago" | "Atrasado" | "Aguardando";
-  }[] = empresas.map((empresa) => ({
-    empresa: empresa.nome,
-    letra: empresa.nome.charAt(0).toUpperCase(),
-    cor: empresa.cor || "#2563eb",
-    plano: empresa.plano,
-    vencimento: empresa.dataCobranca,
-    valor: formatCurrency(parseCurrency(empresa.valor)),
-    status: empresa.status === "bloqueado" ? "Atrasado" : empresa.status === "pendente" ? "Aguardando" : "Pago",
-  }));
+  const avatarPalette = ["#2563eb", "#7c3aed", "#059669", "#d97706", "#dc2626"];
+  const mensalidades = faturas.map((fatura, idx) => {
+    const nomeEmpresa = fatura.empresa?.razao_social || fatura.empresa_id;
+    return {
+      id: fatura.id,
+      empresa: nomeEmpresa,
+      letra: nomeEmpresa.charAt(0).toUpperCase() || "E",
+      cor: avatarPalette[idx % avatarPalette.length],
+      plano: `${fatura.numero_fatura}${fatura.assinatura?.plano?.nome ? ` · ${fatura.assinatura.plano.nome}` : ""}`,
+      vencimento: formatDateBR(fatura.data_vencimento),
+      valor: formatCurrency(Number(fatura.valor_total || 0)),
+      statusCodigo: fatura.status_fatura?.codigo || "aberta",
+    };
+  });
 
   return (
     <AdminLayout>
       <div className="min-h-screen bg-gray-50 p-8">
         <div className="max-w-7xl mx-auto">
           {/* Título */}
-          <div className="mb-8">
-            <h1 className="text-3xl font-bold text-blue-700">Dashboard</h1>
-            <p className="text-gray-600">Acompanhamento de mensalidades e fluxo de caixa da plataforma</p>
+          <div className="mb-8 flex items-center justify-between">
+            <div>
+              <h1 className="text-3xl font-bold text-blue-700">Dashboard Financeiro</h1>
+              <p className="text-gray-600">
+                Acompanhamento real de faturas e recebimentos da plataforma V2
+              </p>
+            </div>
+            {loading && <span className="text-xs text-gray-500">Carregando...</span>}
           </div>
+
+          {errorMsg && (
+            <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {errorMsg}
+            </div>
+          )}
 
           {/* KPI Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -275,49 +286,61 @@ const Receita = () => {
             })}
           </div>
 
-          {/* Evolução Receita x Custos + Saúde Financeira */}
+          {/* Evolução Receita x Vencidos + Saúde Financeira */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
             <Card className="lg:col-span-2">
               <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <CardTitle className="text-indigo-900">Evolução Receita x Custos</CardTitle>
+                <CardTitle className="text-indigo-900">
+                  Evolução de Faturamento (Recebido x Vencido)
+                </CardTitle>
                 <div className="flex items-center gap-4">
-                  <span className="text-xs text-gray-400">Mês de provisões</span>
-                  <PeriodBadge>Dezembro 2025</PeriodBadge>
+                  <span className="text-xs text-gray-400">
+                    Custos operacionais indisponíveis na API V2
+                  </span>
+                  <PeriodBadge>{periodoAtualLabel}</PeriodBadge>
                 </div>
               </CardHeader>
               <CardContent>
-                <ChartContainer config={evolucaoConfig} className="h-[280px] w-full">
-                  <AreaChart accessibilityLayer data={evolucaoData} margin={{ left: 12, right: 12, top: 20 }}>
-                    <CartesianGrid vertical={false} />
-                    <XAxis dataKey="dia" tickLine={false} axisLine={false} tickMargin={8} />
-                    <YAxis
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(value) => `${(value / 1000000).toFixed(0)}M`}
-                    />
-                    <ChartTooltip
-                      cursor={false}
-                      content={<ChartTooltipContent indicator="line" labelFormatter={() => "Este mês"} />}
-                    />
-                    <ReferenceLine x={13} stroke="#c7d2fe" strokeDasharray="4 4" />
-                    <Area
-                      dataKey="custos"
-                      type="natural"
-                      fill="none"
-                      stroke="var(--color-custos)"
-                      strokeWidth={2}
-                    />
-                    <Area
-                      dataKey="receita"
-                      type="natural"
-                      fill="var(--color-receita)"
-                      fillOpacity={0.08}
-                      stroke="var(--color-receita)"
-                      strokeWidth={3}
-                    />
-                    <ReferenceDot x={13} y={18550680} r={5} fill="#4c1d95" stroke="white" strokeWidth={2} />
-                  </AreaChart>
-                </ChartContainer>
+                {evolucaoData.length > 0 ? (
+                  <ChartContainer config={evolucaoConfig} className="h-[280px] w-full">
+                    <AreaChart
+                      accessibilityLayer
+                      data={evolucaoData}
+                      margin={{ left: 12, right: 12, top: 20 }}
+                    >
+                      <CartesianGrid vertical={false} />
+                      <XAxis dataKey="mes" tickLine={false} axisLine={false} tickMargin={8} />
+                      <YAxis
+                        tickLine={false}
+                        axisLine={false}
+                        tickFormatter={(value) => formatCurrency(Number(value))}
+                      />
+                      <ChartTooltip
+                        cursor={false}
+                        content={<ChartTooltipContent indicator="line" />}
+                      />
+                      <Area
+                        dataKey="vencido"
+                        type="natural"
+                        fill="none"
+                        stroke="var(--color-vencido)"
+                        strokeWidth={2}
+                      />
+                      <Area
+                        dataKey="recebido"
+                        type="natural"
+                        fill="var(--color-recebido)"
+                        fillOpacity={0.08}
+                        stroke="var(--color-recebido)"
+                        strokeWidth={3}
+                      />
+                    </AreaChart>
+                  </ChartContainer>
+                ) : (
+                  <div className="flex h-[280px] items-center justify-center text-sm text-gray-500">
+                    Nenhuma fatura registrada para gerar evolução mensal.
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -330,7 +353,9 @@ const Receita = () => {
                   <div key={index}>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-sm font-medium text-gray-800">{item.titulo}</span>
-                      <span className="text-xs font-medium text-emerald-600">{item.variacao}</span>
+                      <span className="text-xs font-medium text-emerald-600">
+                        {item.variacao}
+                      </span>
                     </div>
                     <ProgressBar value={item.progresso} color={item.cor} />
                     <div className="flex items-center justify-between mt-1.5">
@@ -343,11 +368,15 @@ const Receita = () => {
             </Card>
           </div>
 
-          {/* Últimas Mensalidades */}
+          {/* Últimas Mensalidades (Faturas Reais) */}
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0">
               <CardTitle>Últimas Mensalidades</CardTitle>
-              <button className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-accent transition-colors">
+              <button
+                type="button"
+                aria-label="Opções de mensalidades"
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-accent transition-colors"
+              >
                 <EllipsisHorizontalIcon className="w-5 h-5 text-gray-500" />
               </button>
             </CardHeader>
@@ -356,7 +385,7 @@ const Receita = () => {
                 <thead>
                   <tr className="text-left text-gray-400 text-xs">
                     <th className="font-medium px-6 py-2">Empresa</th>
-                    <th className="font-medium px-6 py-2">Plano</th>
+                    <th className="font-medium px-6 py-2">Fatura / Plano</th>
                     <th className="font-medium px-6 py-2">Vencimento</th>
                     <th className="font-medium px-6 py-2">Valor</th>
                     <th className="font-medium px-6 py-2">Status</th>
@@ -364,7 +393,7 @@ const Receita = () => {
                 </thead>
                 <tbody>
                   {mensalidades.map((item, index) => (
-                    <tr key={index} className={index % 2 === 1 ? "bg-gray-50" : "bg-white"}>
+                    <tr key={item.id} className={index % 2 === 1 ? "bg-gray-50" : "bg-white"}>
                       <td className="px-6 py-3">
                         <div className="flex items-center gap-3">
                           <CompanyAvatar letter={item.letra} color={item.cor} />
@@ -375,10 +404,17 @@ const Receita = () => {
                       <td className="px-6 py-3 text-gray-600">{item.vencimento}</td>
                       <td className="px-6 py-3 text-gray-800 font-medium">{item.valor}</td>
                       <td className="px-6 py-3">
-                        <StatusBadge status={item.status} />
+                        <StatusBadge codigo={item.statusCodigo} />
                       </td>
                     </tr>
                   ))}
+                  {mensalidades.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-6 py-8 text-center text-sm text-gray-500">
+                        Nenhuma fatura encontrada no Backend V2.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </CardContent>

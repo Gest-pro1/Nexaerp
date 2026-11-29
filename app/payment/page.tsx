@@ -3,47 +3,15 @@
 import { useState, useEffect, useRef, type ChangeEvent, type FormEvent } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { api } from '@/lib/api';
+import {
+  buildSucessoUrl,
+  formatPixExpiration,
+  interpretPagamentoCreateResponse,
+  interpretPaymentVerification,
+  normalizeQrCodeSrc,
+  parsePlanoRecursos,
+} from '@/lib/checkout';
 import { Suspense } from "react";
-
-function generateQRCode(text: string) {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(text)}`;
-}
-
-const planFeatures: Record<string, string[]> = {
-  Standart: [
-    "1 Usuário",
-    "Até 500 Notas/mês",
-    "Gestão de Vendas (PDV)",
-    "Relatórios Básicos",
-    "Suporte WhatsApp",
-    "Módulos Personalizados",
-  ],
-  Profissional: [
-    "3 Usuários",
-    "Notas Ilimitadas",
-    "Gestão de Estoque Avançada",
-    "Módulos Personalizados",
-    "Suporte 24 Horas",
-    "Controle Financeiro",
-  ],
-  "Premium +": [
-    "Usuários Ilimitados",
-    "Multi-lojas",
-    "API de Integração",
-    "Consultoria de Negócios",
-    "Gráficos Avançados",
-    "Módulos Personalizados",
-  ],
-};
-
-function getPlanFeatures(name: string): string[] {
-  if (planFeatures[name]) return planFeatures[name];
-  const normalized = name.toLowerCase();
-  if (normalized.includes("stand")) return planFeatures["Standart"];
-  if (normalized.includes("prof")) return planFeatures["Profissional"];
-  if (normalized.includes("prem")) return planFeatures["Premium +"];
-  return planFeatures["Profissional"];
-}
 
 type PaymentFormData = {
   cardName: string;
@@ -58,6 +26,19 @@ type PaymentErrors = {
   expiryDate?: string;
   cvv?: string;
 };
+
+interface PaymentNotice {
+  tone: "info" | "warning" | "error";
+  text: string;
+}
+
+function createIdempotencyKey(empresaId: string, metodo: string): string {
+  const random =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  return `chk_${empresaId || "guest"}_${metodo}_${random}`;
+}
 
 // ── Icons ──────────────────────────────────────────────────────────────────
 
@@ -119,9 +100,15 @@ function SSLIcon() {
 function PaymentContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
 
   const empresaId = searchParams.get("empresaId") || "";
   const modulo = searchParams.get("modulo") || "";
+  const urlFaturaId = searchParams.get("faturaId") || "";
+  const urlPedidoId = searchParams.get("pedidoId") || "";
+  const urlAssinaturaId = searchParams.get("assinaturaId") || "";
+  const urlCheckoutSessionId = searchParams.get("checkoutSessionId") || "";
 
   // Estados populados via fonte confiável do backend (eliminando fallbacks fakes de cobrança)
   const [checkoutLoading, setCheckoutLoading] = useState(true);
@@ -129,13 +116,23 @@ function PaymentContent() {
   const [frequency, setFrequency] = useState<string>("Mês");
   const [price, setPrice] = useState<string>("");
   const [companyName, setCompanyName] = useState<string>("");
+  const [companyEmail, setCompanyEmail] = useState<string>("");
+  const [faturaId, setFaturaId] = useState<string>(urlFaturaId);
+  const [pedidoId, setPedidoId] = useState<string>(urlPedidoId);
+  const [assinaturaId, setAssinaturaId] = useState<string>(urlAssinaturaId);
   const [features, setFeatures] = useState<string[]>([]);
 
-  // Chave de idempotência estável por sessão de checkout
-  const idempotencyKeyRef = useRef<string>("");
-  if (!idempotencyKeyRef.current) {
-    idempotencyKeyRef.current = `chk_${empresaId || "guest"}_${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now()}`;
-  }
+  // Chave de idempotência estável por método de pagamento (evita duplicidade em retry sem colidir entre métodos)
+  const methodKeysRef = useRef<Record<string, string>>({});
+  const getMethodKey = (metodo: string) => {
+    if (!methodKeysRef.current[metodo]) {
+      methodKeysRef.current[metodo] = createIdempotencyKey(empresaId, metodo);
+    }
+    return methodKeysRef.current[metodo];
+  };
+  const rotateMethodKey = (metodo: string) => {
+    methodKeysRef.current[metodo] = createIdempotencyKey(empresaId, metodo);
+  };
 
   const [paymentMethod, setPaymentMethod] = useState("credit");
   const [formData, setFormData] = useState<PaymentFormData>({ cardName: "", cardNumber: "", expiryDate: "", cvv: "" });
@@ -143,14 +140,17 @@ function PaymentContent() {
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [dynamicPixCode, setDynamicPixCode] = useState<string>("");
-  const [dynamicQrImage, setDynamicQrImage] = useState<string>("");
+  const [dynamicQrImage, setDynamicQrImage] = useState<string | null>(null);
+  const [pixExpiresAt, setPixExpiresAt] = useState<string | null>(null);
   const [pixPaymentId, setPixPaymentId] = useState<string>("");
   const [pixGerado, setPixGerado] = useState<boolean>(false);
+  const [cardPendingPaymentId, setCardPendingPaymentId] = useState<string>("");
+  const [paymentNotice, setPaymentNotice] = useState<PaymentNotice | null>(null);
 
   useEffect(() => {
     // 1. Guard imediato: se empresaId não vier na URL, redireciona imediatamente para o cadastro
     if (!empresaId || !empresaId.trim()) {
-      router.replace("/register");
+      routerRef.current.replace("/register");
       return;
     }
 
@@ -158,56 +158,79 @@ function PaymentContent() {
     setCheckoutLoading(true);
 
     // 2. Consulta fonte confiável no backend para carregar plano, valor e dados da empresa
-    api.pagamentos
-      .getCheckoutInfo(empresaId)
-      .then((info: any) => {
+    const sessionPromise =
+      urlCheckoutSessionId && typeof api.pedidos?.obterPorSession === "function"
+        ? api.pedidos.obterPorSession(urlCheckoutSessionId).catch(() => null)
+        : Promise.resolve(null);
+
+    Promise.all([api.pagamentos.getCheckoutInfo(empresaId), sessionPromise])
+      .then(([info, sessionInfo]) => {
         if (!isMounted) return;
 
         // Se a empresa já estiver com pagamento confirmado / ativa
         if (info.jaPago || info.status === "ativa" || info.status === "ACTIVE") {
-          alert("Esta empresa já possui pagamento confirmado e assinatura ativa!");
-          router.replace(
-            `/payment/sucesso?plan=${encodeURIComponent(info.plano?.nome || "Plano")}&company=${encodeURIComponent(info.razaoSocial || "")}`
+          routerRef.current.replace(
+            buildSucessoUrl({
+              empresaId,
+              checkoutSessionId: urlCheckoutSessionId || undefined,
+              plan: info.plano?.nome,
+              company: info.razaoSocial,
+              email: info.email,
+              modulo: modulo || undefined,
+            }),
           );
           return;
         }
 
         // Se a conta estiver suspensa ou bloqueada
         if (info.bloqueada) {
-          alert(info.message || "Esta conta encontra-se suspensa ou bloqueada. Entre em contato com o suporte do NexaERP.");
-          router.replace("/");
+          routerRef.current.replace("/");
           return;
         }
 
-        setCompanyName(info.razaoSocial || "Empresa");
-        setPlanName(info.plano?.nome || "Plano NexaERP");
-        setFrequency(info.plano?.tipoPlano === "Anual" ? "Ano" : "Mês");
-        setPrice(info.plano?.valorFormatado || "R$ 0,00");
+        setCompanyName(info.razaoSocial || "");
+        setCompanyEmail(info.email || "");
+        setPlanName(info.plano?.nome || "");
 
-        if (info.plano?.recursos && Array.isArray(info.plano.recursos) && info.plano.recursos.length > 0) {
-          setFeatures(info.plano.recursos);
-        } else {
-          setFeatures(getPlanFeatures(info.plano?.nome || ""));
-        }
+        const cicloRaw = String(
+          info.plano?.cicloCobranca || (info.plano as any)?.tipoPlano || "",
+        )
+          .toLowerCase()
+          .trim();
+        setFrequency(cicloRaw === "anual" ? "Ano" : "Mês");
+        setPrice(info.plano?.valorFormatado || "");
+        setFeatures(parsePlanoRecursos(info.plano?.recursos));
+
+        if (info.faturaId) setFaturaId(info.faturaId);
+        if (info.assinaturaId) setAssinaturaId(info.assinaturaId);
+        else if (sessionInfo?.assinatura_id) setAssinaturaId(sessionInfo.assinatura_id);
+        if (sessionInfo?.id) setPedidoId(sessionInfo.id);
 
         setCheckoutLoading(false);
       })
       .catch((err: any) => {
         if (!isMounted) return;
         console.error("Erro ao carregar dados do checkout:", err);
-        alert(err.message || "Cadastro não localizado para pagamento. Redirecionando...");
-        router.replace("/register");
+        routerRef.current.replace("/register");
       });
 
     return () => {
       isMounted = false;
     };
-  }, [empresaId, router]);
+  }, [empresaId, modulo, urlCheckoutSessionId]);
 
   const formatCardNumber = (v: string) => v.replace(/\D/g, "").slice(0, 16).replace(/(\d{4})(?=\d)/g, "$1 ");
   const formatExpiry = (v: string) => {
     const c = v.replace(/\D/g, "");
     return c.length <= 2 ? c : `${c.slice(0, 2)}/${c.slice(2, 4)}`;
+  };
+
+  const handleMethodSelect = (nextMethod: string) => {
+    setPaymentMethod(nextMethod);
+    setPaymentNotice(null);
+    if (nextMethod !== "pix") {
+      setCardPendingPaymentId("");
+    }
   };
 
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -231,6 +254,106 @@ function PaymentContent() {
     return Object.keys(e).length === 0;
   };
 
+  const verifyCurrentPayment = async (targetPaymentId: string, kind: "pix" | "card") => {
+    if (isLoading) return;
+    setIsLoading(true);
+    setPaymentNotice(null);
+
+    try {
+      let pixStatus = null;
+      if (targetPaymentId && typeof api.pagamentos.consultarStatusPix === "function") {
+        pixStatus = await api.pagamentos.consultarStatusPix(targetPaymentId).catch(() => null);
+      }
+
+      let checkoutStatus = null;
+      const statusPreCheck = interpretPaymentVerification(pixStatus, null);
+      if (statusPreCheck === "pendente" || !pixStatus) {
+        checkoutStatus = await api.pagamentos.getCheckoutInfo(empresaId);
+      }
+
+      const verifiedState = interpretPaymentVerification(pixStatus, checkoutStatus);
+
+      if (verifiedState === "aprovado") {
+        router.push(
+          buildSucessoUrl({
+            empresaId,
+            paymentId: targetPaymentId || undefined,
+            checkoutSessionId: urlCheckoutSessionId || undefined,
+            plan: planName,
+            frequency,
+            company: companyName,
+            email: companyEmail,
+            modulo: modulo || undefined,
+          }),
+        );
+        return;
+      }
+
+      if (verifiedState === "bloqueada") {
+        setPaymentNotice({
+          tone: "error",
+          text: checkoutStatus?.message || "Esta conta encontra-se suspensa ou bloqueada.",
+        });
+        router.replace("/");
+        return;
+      }
+
+      if (verifiedState === "expirado") {
+        rotateMethodKey(kind === "pix" ? "pix" : paymentMethod);
+        if (kind === "pix") {
+          setPixGerado(false);
+          setDynamicPixCode("");
+          setDynamicQrImage(null);
+          setPixExpiresAt(null);
+          setPixPaymentId("");
+        } else {
+          setCardPendingPaymentId("");
+        }
+        setPaymentNotice({
+          tone: "warning",
+          text:
+            kind === "pix"
+              ? "A cobrança PIX expirou. Clique abaixo para gerar um novo QR Code oficial."
+              : "A autorização anterior expirou. Tente confirmar o pagamento novamente.",
+        });
+        return;
+      }
+
+      if (verifiedState === "recusado") {
+        rotateMethodKey(kind === "pix" ? "pix" : paymentMethod);
+        if (kind === "pix") {
+          setPixGerado(false);
+          setDynamicPixCode("");
+          setDynamicQrImage(null);
+          setPixExpiresAt(null);
+          setPixPaymentId("");
+        } else {
+          setCardPendingPaymentId("");
+        }
+        setPaymentNotice({
+          tone: "error",
+          text: "Pagamento recusado ou cancelado pelo gateway. Gere uma nova cobrança ou escolha outro método.",
+        });
+        return;
+      }
+
+      setPaymentNotice({
+        tone: "info",
+        text:
+          kind === "pix"
+            ? "Pagamento PIX ainda aguardando confirmação bancária no Asaas. Assim que concluir o pagamento, clique novamente para verificar."
+            : "Pagamento ainda em análise pelo gateway. Aguarde alguns instantes e verifique novamente.",
+      });
+    } catch (err: any) {
+      setPaymentNotice({
+        tone: "error",
+        text: err?.message || "Não foi possível consultar o status do pagamento.",
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!validate()) return;
@@ -238,75 +361,126 @@ function PaymentContent() {
   };
 
   const processPayment = async () => {
+    if (isLoading) return;
+
+    // Se a cobrança PIX já foi gerada, consulta status real no backend antes de qualquer redirecionamento
+    if (paymentMethod === "pix" && pixGerado) {
+      await verifyCurrentPayment(pixPaymentId, "pix");
+      return;
+    }
+
+    setIsLoading(true);
+    setPaymentNotice(null);
+
     try {
-      setIsLoading(true);
-
-      // Se a cobrança PIX já foi gerada, verifica se o pagamento foi efetivamente compensado no Asaas/banco
-      if (paymentMethod === "pix" && pixGerado) {
-        let pagoConfirmado = false;
-
-        if (pixPaymentId && typeof api.pagamentos.consultarStatusPix === "function") {
-          try {
-            const pixStatus = await api.pagamentos.consultarStatusPix(pixPaymentId);
-            if (pixStatus?.isApproved || pixStatus?.status === "APPROVED" || pixStatus?.status === "pago") {
-              pagoConfirmado = true;
-            }
-          } catch {
-            // Prossegue para verificação via getCheckoutInfo
-          }
-        }
-
-        if (!pagoConfirmado) {
-          const checkoutStatus = await api.pagamentos.getCheckoutInfo(empresaId);
-          if (checkoutStatus?.jaPago || checkoutStatus?.status === "ativa" || checkoutStatus?.status === "ACTIVE") {
-            pagoConfirmado = true;
-          }
-        }
-
-        setIsLoading(false);
-        if (pagoConfirmado) {
-          router.push(
-            `/payment/sucesso?plan=${encodeURIComponent(planName)}&frequency=${encodeURIComponent(frequency)}&company=${encodeURIComponent(companyName)}${modulo ? `&modulo=${encodeURIComponent(modulo)}` : ""}`
-          );
-        } else {
-          alert("Pagamento PIX ainda aguardando confirmação bancária no Asaas. Assim que realizar o pagamento, aguarde alguns segundos e clique novamente.");
-        }
-        return;
-      }
-
-      const res: any = await api.pagamentos.create(
+      const res = await api.pagamentos.create(
         {
           empresaId,
-          metodo: paymentMethod,
-          ...(paymentMethod !== 'pix' ? {
-            cardName: formData.cardName,
-            cardNumber: formData.cardNumber.replace(/\s/g, ''),
-            expiryDate: formData.expiryDate,
-            cvv: formData.cvv,
-          } : {}),
+          metodo: paymentMethod as "credit" | "debit" | "pix",
+          ...(faturaId ? { faturaId } : {}),
+          ...(pedidoId ? { pedidoId } : {}),
+          ...(assinaturaId ? { assinaturaId } : {}),
+          ...(paymentMethod !== "pix"
+            ? {
+                cardName: formData.cardName.trim(),
+                cardNumber: formData.cardNumber.replace(/\s/g, ""),
+                expiryDate: formData.expiryDate,
+                cvv: formData.cvv,
+              }
+            : {}),
         },
-        idempotencyKeyRef.current,
+        getMethodKey(paymentMethod),
       );
 
-      if (paymentMethod === 'pix' && res?.pix) {
-        if (res.paymentId) setPixPaymentId(res.paymentId);
-        if (res.pix.copiaECola) setDynamicPixCode(res.pix.copiaECola);
-        if (res.pix.qrCodeBase64) setDynamicQrImage(res.pix.qrCodeBase64);
+      const interpreted = interpretPagamentoCreateResponse(res, paymentMethod);
+
+      if (interpreted.outcome === "aprovado") {
+        router.push(
+          buildSucessoUrl({
+            empresaId,
+            paymentId: interpreted.paymentId || undefined,
+            checkoutSessionId: urlCheckoutSessionId || undefined,
+            plan: planName,
+            frequency,
+            company: companyName,
+            email: companyEmail,
+            modulo: modulo || undefined,
+          }),
+        );
+        return;
+      }
+
+      if (interpreted.outcome === "pix_pendente") {
+        let finalPixId = interpreted.paymentId;
+        let finalCopiaECola = interpreted.copiaECola;
+        let finalQrSrc = interpreted.qrCodeSrc;
+        let finalExpiresAt = interpreted.expiresAt;
+
+        if (interpreted.needsPixFetch && typeof api.pagamentos.iniciarPix === "function") {
+          const pixFallback = await api.pagamentos.iniciarPix({
+            empresaId,
+            ...(faturaId ? { faturaId } : {}),
+            ...(pedidoId ? { pedidoId } : {}),
+          });
+          finalPixId = pixFallback?.paymentId || finalPixId;
+          finalCopiaECola = pixFallback?.pix?.copiaECola || finalCopiaECola;
+          finalQrSrc = normalizeQrCodeSrc(pixFallback?.pix?.qrCodeBase64) || finalQrSrc;
+          finalExpiresAt = pixFallback?.pix?.expiresAt || finalExpiresAt;
+        }
+
+        if (!finalCopiaECola) {
+          rotateMethodKey("pix");
+          setPaymentNotice({
+            tone: "error",
+            text: "Não foi possível obter os dados da cobrança PIX. Tente gerar novamente.",
+          });
+          return;
+        }
+
+        setPixPaymentId(finalPixId);
+        setDynamicPixCode(finalCopiaECola);
+        setDynamicQrImage(finalQrSrc);
+        setPixExpiresAt(finalExpiresAt);
         setPixGerado(true);
-        setIsLoading(false);
         return;
       }
 
-      if (res?.success === false) {
-        setIsLoading(false);
-        alert(res?.message || 'Pagamento não autorizado.');
+      if (interpreted.outcome === "cartao_pendente") {
+        setCardPendingPaymentId(interpreted.paymentId || "");
+        setPaymentNotice({
+          tone: "info",
+          text: interpreted.message,
+        });
         return;
       }
 
-      router.push(`/payment/sucesso?plan=${encodeURIComponent(planName)}&frequency=${encodeURIComponent(frequency)}&company=${encodeURIComponent(companyName)}${modulo ? `&modulo=${encodeURIComponent(modulo)}` : ''}`);
+      if (interpreted.outcome === "expirado") {
+        rotateMethodKey(paymentMethod);
+        setPixGerado(false);
+        setDynamicPixCode("");
+        setDynamicQrImage(null);
+        setPixExpiresAt(null);
+        setPixPaymentId("");
+        setPaymentNotice({
+          tone: "warning",
+          text: interpreted.message,
+        });
+        return;
+      }
+
+      rotateMethodKey(paymentMethod);
+      setPaymentNotice({
+        tone: "error",
+        text: interpreted.message,
+      });
     } catch (err: any) {
+      rotateMethodKey(paymentMethod);
+      setPaymentNotice({
+        tone: "error",
+        text: err?.message || "Erro ao processar pagamento.",
+      });
+    } finally {
       setIsLoading(false);
-      alert('Erro no pagamento: ' + err.message);
     }
   };
 
@@ -348,6 +522,7 @@ function PaymentContent() {
 
   const inputBase = "w-full min-w-0 h-12 px-4 py-3 border rounded-xl text-sm outline-none transition focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 bg-white text-gray-900 placeholder:text-gray-400";
   const inputClass = (field: keyof PaymentErrors) => `${inputBase} ${errors[field] ? "border-red-400 bg-red-50" : "border-gray-200"}`;
+  const pixExpiresFormatted = formatPixExpiration(pixExpiresAt);
 
   return (
     <div className="min-h-screen flex bg-gray-50">
@@ -433,7 +608,8 @@ function PaymentContent() {
               return (
                 <button
                   key={id}
-                  onClick={() => setPaymentMethod(id)}
+                  type="button"
+                  onClick={() => handleMethodSelect(id)}
                   className={`flex flex-col items-center gap-2 py-4 rounded-xl border-2 font-bold text-sm transition-all ${
                     active
                       ? "border-blue-600 bg-blue-50 text-blue-600"
@@ -446,6 +622,21 @@ function PaymentContent() {
               );
             })}
           </div>
+
+          {paymentNotice && (
+            <div
+              role={paymentNotice.tone === "error" ? "alert" : "status"}
+              className={`rounded-xl border p-4 mb-5 text-sm font-semibold ${
+                paymentNotice.tone === "error"
+                  ? "border-red-200 bg-red-50 text-red-700"
+                  : paymentNotice.tone === "warning"
+                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                  : "border-blue-200 bg-blue-50 text-blue-800"
+              }`}
+            >
+              {paymentNotice.text}
+            </div>
+          )}
 
           {/* Credit / Debit form */}
           {(paymentMethod === "credit" || paymentMethod === "debit") && (
@@ -519,6 +710,17 @@ function PaymentContent() {
               >
                 {isLoading ? "Processando..." : "Confirmar Pagamento →"}
               </button>
+
+              {cardPendingPaymentId && (
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => verifyCurrentPayment(cardPendingPaymentId, "card")}
+                  className="w-full py-3 rounded-xl border-2 border-blue-600 bg-white text-blue-700 font-bold text-sm hover:bg-blue-50 transition cursor-pointer"
+                >
+                  Verificar status do pagamento
+                </button>
+              )}
             </form>
           )}
 
@@ -527,20 +729,28 @@ function PaymentContent() {
             <div className="flex flex-col gap-4">
               {pixGerado && dynamicPixCode ? (
                 <div className="border border-gray-200 rounded-2xl p-8 bg-white text-center">
-                  <div className="inline-block bg-white p-2 rounded-xl shadow-sm ">
-                    <img
-                      src={dynamicQrImage || generateQRCode(dynamicPixCode)}
-                      alt="QR Code PIX"
-                      className="w-44 h-44 block object-contain"
-                    />
-                  </div>
+                  {dynamicQrImage && (
+                    <div className="inline-block bg-white p-2 rounded-xl shadow-sm ">
+                      <img
+                        src={dynamicQrImage}
+                        alt="QR Code PIX"
+                        className="w-44 h-44 block object-contain"
+                      />
+                    </div>
+                  )}
                   <p className="font-bold text-gray-800 text-base mb-2">Escaneie o QR Code</p>
-                  <p className="text-gray-500 text-sm font-semibold leading-relaxed mb-5">
+                  <p className="text-gray-500 text-sm font-semibold leading-relaxed mb-3">
                     Aponte a câmera do seu banco para o código acima<br />para pagar via PIX no Asaas.
                   </p>
+                  {pixExpiresFormatted && (
+                    <p className="text-xs font-semibold text-amber-700 mb-4">
+                      Válido até: {pixExpiresFormatted}
+                    </p>
+                  )}
                   <div className="flex items-center gap-3 border border-gray-200 rounded-xl px-4 py-3 bg-gray-50">
                     <span className="flex-1 text-xs font-mono text-gray-500 truncate">{dynamicPixCode}</span>
                     <button
+                      type="button"
                       onClick={copyPix}
                       className="shrink-0 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-lg transition flex items-center gap-1 cursor-pointer"
                     >
@@ -561,6 +771,7 @@ function PaymentContent() {
               )}
 
               <button
+                type="button"
                 onClick={processPayment}
                 disabled={isLoading}
                 className="w-full py-4 rounded-xl text-white font-extrabold text-base flex items-center justify-center gap-2 bg-blue-700 hover:bg-blue-800 transition cursor-pointer"

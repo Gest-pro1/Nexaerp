@@ -11,7 +11,8 @@ import {
 	ArrowRightIcon,
 } from "@heroicons/react/24/outline";
 import { useEffect, useState } from "react";
-import { getUserModule } from "@/lib/auth";
+import { clearAuth, type SegmentoRouteSlug } from "@/lib/auth";
+import { subscribeToAuthEvents, verifySession } from "@/lib/session";
 
 const modules = [
 	{
@@ -46,14 +47,69 @@ const modules = [
 
 export default function MenuModulosPage() {
 	const router = useRouter();
+	const [authState, setAuthState] = useState<"checking" | "authorized" | "denied">("checking");
+	const [authorizedSegment, setAuthorizedSegment] = useState<SegmentoRouteSlug | null>(null);
 	const [selectedModule, setSelectedModule] = useState("lojas-varejo");
 
 	useEffect(() => {
-		const userModule = getUserModule();
-		if (modules.some((module) => module.id === userModule)) {
-			setSelectedModule(userModule!);
-		}
-	}, []);
+		let isMounted = true;
+
+		const unsubscribe = subscribeToAuthEvents((event) => {
+			if (!isMounted) return;
+			if (event.type === "unauthorized") {
+				setAuthState("denied");
+				clearAuth();
+				router.replace("/login?reason=session_expired");
+			} else if (event.type === "password_change_required") {
+				setAuthState("denied");
+				router.replace("/login/primeiro-acesso?mode=authenticated");
+			}
+		});
+
+		verifySession().then((res) => {
+			if (!isMounted) return;
+
+			if (res.status === "authenticated_tenant" && res.segmentRoute) {
+				setAuthorizedSegment(res.segmentRoute);
+				setSelectedModule(res.segmentRoute);
+				setAuthState("authorized");
+				return;
+			}
+
+			setAuthState("denied");
+
+			if (res.status === "unauthenticated") {
+				clearAuth();
+				router.replace("/login?reason=session_expired");
+			} else if (res.status === "authenticated_admin") {
+				router.replace("/Admin");
+			} else if (res.status === "password_change_required") {
+				const emailQuery = res.user?.email
+					? `&email=${encodeURIComponent(res.user.email)}`
+					: "";
+				router.replace(`/login/primeiro-acesso?mode=authenticated${emailQuery}`);
+			} else {
+				clearAuth();
+				router.replace("/login?reason=company_blocked");
+			}
+		});
+
+		return () => {
+			isMounted = false;
+			unsubscribe();
+		};
+	}, [router]);
+
+	if (authState !== "authorized" || !authorizedSegment) {
+		return (
+			<main className="relative isolate flex min-h-svh w-full items-center justify-center overflow-x-hidden bg-[#f3f4f6] px-4 py-8 text-gray-950 sm:px-6 sm:py-12">
+				<div aria-hidden="true" className="absolute inset-x-0 top-0 -z-10 h-[52svh] min-h-65 bg-[#2444b2]" />
+				<div className="rounded-[24px] bg-white px-6 py-8 text-sm font-medium text-slate-600 shadow-[0_12px_30px_rgba(15,23,42,0.12)]">
+					Validando sessão...
+				</div>
+			</main>
+		);
+	}
 
 	return (
 		<main className="relative isolate flex min-h-svh w-full items-center justify-center overflow-x-hidden bg-[#f3f4f6] px-4 py-8 text-gray-950 sm:px-6 sm:py-12">
@@ -93,7 +149,12 @@ export default function MenuModulosPage() {
 								name="module"
 								value={id}
 								checked={selectedModule === id}
-								onChange={() => setSelectedModule(id)}
+								disabled={id !== authorizedSegment}
+								onChange={() => {
+									if (id === authorizedSegment) {
+										setSelectedModule(id);
+									}
+								}}
 								className="sr-only"
 							/>
 							<span className={`flex size-7 shrink-0 items-center justify-center rounded-[5px] ${iconClass}`}>
@@ -109,7 +170,7 @@ export default function MenuModulosPage() {
 
 				<button
 					type="button"
-					onClick={() => router.push(`/modulos/${selectedModule}`)}
+					onClick={() => router.push(`/modulos/${authorizedSegment}`)}
 					className="mt-7 flex min-h-12 w-full items-center justify-center gap-2 rounded-[7px] bg-[#2444b2] text-sm font-semibold text-white shadow-[0_2px_8px_rgba(36,68,178,0.25)] transition-colors hover:bg-[#1e3a9c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 sm:h-10 sm:min-h-0 cursor-pointer"
 				>
 					Acessar Painel

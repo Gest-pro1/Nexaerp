@@ -1,7 +1,20 @@
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import AdminLayout from "../../components/ManuPage";
-import { api } from "@/lib/api";
+import {
+  api,
+  type AdminConfigFinanceiroV2,
+  type ModuloCatalogoV2,
+  type PlanoAdminV2,
+  type SegmentoCodigoV2,
+} from "@/lib/api";
+import { getUser, isPlatformAdmin, type AdminPlataformaNivel } from "@/lib/auth";
+import {
+  formatCurrency,
+  getAdminCapabilities,
+  mapAdminNivelLabel,
+  sanitizeAdminConfigPayloadV2,
+} from "../../../lib/admin-data";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   GlobeAltIcon,
@@ -27,23 +40,27 @@ import {
   PencilSquareIcon,
 } from "@heroicons/react/24/outline";
 
-/* ---------------------------------------------------------------- */
-/* Componentes auxiliares                                            */
-/* ---------------------------------------------------------------- */
-
-// Switch simples (liga/desliga), inspirado no shadcn/ui
 const Toggle = ({
   checked,
   onChange,
   onColor = "#22c55e",
+  ariaLabel,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: () => void;
   onColor?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
 }) => (
   <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={ariaLabel}
+    disabled={disabled}
     onClick={onChange}
-    className="w-11 h-6 rounded-full relative transition-colors shrink-0"
+    className="w-11 h-6 rounded-full relative transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
     style={{ backgroundColor: checked ? onColor : "#cbd5e1" }}
   >
     <span
@@ -53,24 +70,25 @@ const Toggle = ({
   </button>
 );
 
-// Campo de texto padrão, com label e texto de ajuda opcional
 const LabeledInput = ({
   label,
   placeholder,
   value,
   onChange,
   helper,
+  type = "text",
 }: {
   label: string;
   placeholder?: string;
   value?: string;
   onChange?: (v: string) => void;
   helper?: string;
+  type?: string;
 }) => (
   <div>
     <label className="block text-sm font-medium text-gray-700 mb-1.5">{label}</label>
     <input
-      type="text"
+      type={type}
       placeholder={placeholder}
       value={value}
       onChange={(e) => onChange?.(e.target.value)}
@@ -80,7 +98,6 @@ const LabeledInput = ({
   </div>
 );
 
-// Campo numérico com setas de incremento/decremento e sufixo (%, dias)
 const NumberField = ({
   label,
   value,
@@ -99,7 +116,9 @@ const NumberField = ({
   };
   return (
     <div>
-      <label className="block text-xs font-semibold text-gray-500 mb-1.5 tracking-wide">{label}</label>
+      <label className="block text-xs font-semibold text-gray-500 mb-1.5 tracking-wide">
+        {label}
+      </label>
       <div className="flex items-center border border-gray-200 rounded-md overflow-hidden">
         <input
           type="text"
@@ -109,10 +128,18 @@ const NumberField = ({
         />
         {suffix && <span className="text-xs text-gray-400 pr-2">{suffix}</span>}
         <div className="flex flex-col border-l border-gray-200">
-          <button type="button" onClick={() => step(1)} className="px-1.5 hover:bg-gray-50 cursor-pointer">
+          <button
+            type="button"
+            onClick={() => step(1)}
+            className="px-1.5 hover:bg-gray-50 cursor-pointer"
+          >
             <ChevronUpIcon className="w-3 h-3 text-gray-400" />
           </button>
-          <button type="button" onClick={() => step(-1)} className="px-1.5 hover:bg-gray-50 border-t border-gray-200 cursor-pointer">
+          <button
+            type="button"
+            onClick={() => step(-1)}
+            className="px-1.5 hover:bg-gray-50 border-t border-gray-200 cursor-pointer"
+          >
             <ChevronDownIcon className="w-3 h-3 text-gray-400" />
           </button>
         </div>
@@ -121,21 +148,38 @@ const NumberField = ({
   );
 };
 
-/* ---------------------------------------------------------------- */
-/* Dados estáticos                                                    */
-/* ---------------------------------------------------------------- */
-
 const secoes = [
   { id: "geral", titulo: "Geral", subtitulo: "Informações básicas", icon: GlobeAltIcon },
-  { id: "modulos", titulo: "Módulos", subtitulo: "Segmentos ativos", icon: Square3Stack3DIcon },
+  {
+    id: "modulos",
+    titulo: "Segmentos",
+    subtitulo: "Segmentos e módulos",
+    icon: Square3Stack3DIcon,
+  },
   { id: "planos", titulo: "Planos", subtitulo: "Preços e recursos", icon: CreditCardIcon },
-  { id: "financeiro", titulo: "Financeiro", subtitulo: "Regras de cobrança", icon: CurrencyDollarIcon },
-  { id: "integracoes", titulo: "Integrações", subtitulo: "Gateway Asaas", icon: PuzzlePieceIcon },
+  {
+    id: "financeiro",
+    titulo: "Financeiro",
+    subtitulo: "Regras de cobrança",
+    icon: CurrencyDollarIcon,
+  },
+  {
+    id: "integracoes",
+    titulo: "Integrações",
+    subtitulo: "Gateway Asaas",
+    icon: PuzzlePieceIcon,
+  },
 ] as const;
 
 type SecaoId = (typeof secoes)[number]["id"];
 
-const segmentosIniciais = [
+const SEGMENTOS_CATALOGO: Array<{
+  id: SegmentoCodigoV2;
+  titulo: string;
+  descricao: string;
+  icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
+  cor: string;
+}> = [
   {
     id: "lojas",
     titulo: "Lojas e Varejo",
@@ -166,139 +210,252 @@ const segmentosIniciais = [
   },
 ];
 
-const planosIniciais = [
-  {
-    id: "209b0843-fa3f-4269-8fe2-a47b5057c8b6",
-    nome: "Standard",
-    preco: "R$69,90",
-    popular: false,
-    recursos: [
-      "1 Usuário",
-      "Até 50 Notas/mês",
-      "Gestão de Vendas (PDV)",
-      "Relatórios Básicos",
-      "Suporte WhatsApp",
-      "Módulos Personalizados",
-    ],
-  },
-  {
-    id: "9be15b09-fb15-451d-a3ca-21117efc587d",
-    nome: "Profissional",
-    preco: "R$129,90",
-    popular: true,
-    recursos: [
-      "3 Usuários",
-      "Notas Ilimitadas",
-      "Gestão de Estoque Avançada",
-      "Módulos Personalizados",
-      "Suporte 24 Horas",
-      "Controle Financeiro",
-      "Compartilhe com mais usuários",
-    ],
-  },
-  {
-    id: "afee8974-fd7a-487c-891f-266cc0599c6b",
-    nome: "Premium +",
-    preco: "R$249,90",
-    popular: false,
-    recursos: [
-      "10 Usuários",
-      "Multi-Lojas",
-      "API de Integração",
-      "Consultoria de Negócio",
-      "Suporte 24 Horas",
-      "Gráficos Avançados",
-      "Módulos Personalizados",
-    ],
-  },
-];
+const ASAAS_WEBHOOK_PATH = "/api/pagamentos/webhook/asaas";
 
-// Gateway exclusivo padronizado: Asaas
-const gateways = [
-  {
-    id: "asaas",
-    label: "Asaas",
-    campos: [
-      { chave: "chave1", label: "API Key", placeholder: "$aact_hmlg_..." },
-      { chave: "chave2", label: "Wallet ID", placeholder: "UUID da Carteira Asaas" },
-    ],
-    webhook: "/api/pagamentos/webhook/asaas",
-  },
-] as const;
+type SegmentoState = Record<SegmentoCodigoV2, { disponivel: boolean; manutencao: boolean }>;
 
-/* ---------------------------------------------------------------- */
-/* Componente principal                                              */
-/* ---------------------------------------------------------------- */
-
-type SegmentoState = Record<string, { disponivel: boolean; manutencao: boolean }>;
-type DestaqueState = Record<string, boolean>;
-type FinanceiroState = {
-  multaAtraso: string;
-  jurosMora: string;
-  avisarDepois: string;
-  descontoAntecipacao: string;
-  avisarAntes: string;
-  reenvioCobranca: string;
-  diasBloqueio: string;
+type PlanoItem = {
+  id: string;
+  codigo: string;
+  nome: string;
+  precoMensal: number;
+  precoAnual: number;
+  maxUsuarios: number | null;
+  ativo: boolean;
+  destaque: boolean;
+  recursos: string[];
+  moduloIds: string[];
+  moduloNomes: string[];
 };
-type SandboxState = Record<string, boolean>;
+
+const parsePlanoAdminToItem = (p: PlanoAdminV2): PlanoItem => {
+  const recursos =
+    typeof p.recursos === "string"
+      ? p.recursos
+          .split(/[,•\n]/)
+          .map((r) => r.trim())
+          .filter(Boolean)
+      : Array.isArray(p.recursos)
+        ? (p.recursos as string[])
+        : [];
+
+  const moduloIds = (p.plano_modulo || [])
+    .map((pm) => pm.modulo_id || pm.modulo?.id || "")
+    .filter(Boolean);
+  const moduloNomes = (p.plano_modulo || [])
+    .map((pm) => pm.modulo?.nome || pm.modulo?.slug || "")
+    .filter(Boolean);
+
+  return {
+    id: p.id,
+    codigo: p.codigo,
+    nome: p.nome,
+    precoMensal: Number(p.preco_mensal || 0),
+    precoAnual: Number(p.preco_anual || 0),
+    maxUsuarios: p.max_usuarios ?? null,
+    ativo: Boolean(p.ativo),
+    destaque: Boolean(p.destaque),
+    recursos,
+    moduloIds,
+    moduloNomes,
+  };
+};
 
 const ConfiguracoesSistema = () => {
   const [secaoAtiva, setSecaoAtiva] = useState<SecaoId>("geral");
   const [salvoSucesso, setSalvoSucesso] = useState(false);
   const [erroSalvar, setErroSalvar] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const initialConfig: any = null;
+  const [adminNivel, setAdminNivel] = useState<AdminPlataformaNivel | null>(() => {
+    const current = getUser();
+    return isPlatformAdmin(current) ? current.nivel : null;
+  });
+
+  useEffect(() => {
+    const current = getUser();
+    if (isPlatformAdmin(current)) {
+      setAdminNivel(current.nivel);
+      return;
+    }
+    let mounted = true;
+    api.auth
+      .me()
+      .then((profile) => {
+        if (mounted && isPlatformAdmin(profile)) {
+          setAdminNivel(profile.nivel);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const caps = getAdminCapabilities(adminNivel);
+  const canEditConfig = caps.canManageConfiguracoes;
+  const canEditPlanos = caps.canManagePlanos;
 
   // Geral
-  const [email, setEmail] = useState<string>(initialConfig?.email ?? "suporte@nexaerp.com.br");
-  const [manutencaoGlobal, setManutencaoGlobal] = useState<boolean>(initialConfig?.manutencaoGlobal ?? false);
-  const [whatsappNotif, setWhatsappNotif] = useState<boolean>(initialConfig?.whatsappNotif ?? true);
+  const [email, setEmail] = useState<string>("suporte@nexaerp.com.br");
+  const [manutencaoGlobal, setManutencaoGlobal] = useState<boolean>(false);
+  const [whatsappNotif, setWhatsappNotif] = useState<boolean>(true);
 
-  // Módulos
-  const [segmentos, setSegmentos] = useState<SegmentoState>(
-    initialConfig?.segmentos ??
-      Object.fromEntries(segmentosIniciais.map((s) => [s.id, { disponivel: true, manutencao: false }]))
-  );
+  // Segmentos
+  const [segmentos, setSegmentos] = useState<SegmentoState>({
+    lojas: { disponivel: true, manutencao: false },
+    mercados: { disponivel: true, manutencao: false },
+    bares: { disponivel: true, manutencao: false },
+    saloes: { disponivel: true, manutencao: false },
+  });
 
-  // Planos
-  type PlanoItem = {
-    id: string;
-    nome: string;
-    preco: string;
-    popular: boolean;
-    recursos: string[];
-  };
-
-  const [planos, setPlanos] = useState<PlanoItem[]>(
-    initialConfig?.planos ?? planosIniciais
-  );
-  const [destaque, setDestaque] = useState<DestaqueState>(
-    initialConfig?.destaque ?? Object.fromEntries(planosIniciais.map((p) => [p.id, p.popular]))
-  );
+  // Planos & Catálogo de Módulos
+  const [planos, setPlanos] = useState<PlanoItem[]>([]);
+  const [modulosCatalogo, setModulosCatalogo] = useState<ModuloCatalogoV2[]>([]);
 
   // Modal de criar plano
   const [mostrarModalPlano, setMostrarModalPlano] = useState(false);
   const [novoPlanoNome, setNovoPlanoNome] = useState("");
   const [novoPlanoPreco, setNovoPlanoPreco] = useState("");
+  const [novoPlanoMaxUsuarios, setNovoPlanoMaxUsuarios] = useState("");
   const [novoPlanoPopular, setNovoPlanoPopular] = useState(false);
   const [novoPlanoRecursos, setNovoPlanoRecursos] = useState("");
+  const [novoPlanoModuloIds, setNovoPlanoModuloIds] = useState<string[]>([]);
 
   // Modal de editar plano
   const [modalEditarPlano, setModalEditarPlano] = useState<PlanoItem | null>(null);
   const [editPlanoNome, setEditPlanoNome] = useState("");
   const [editPlanoPreco, setEditPlanoPreco] = useState("");
+  const [editPlanoMaxUsuarios, setEditPlanoMaxUsuarios] = useState("");
+  const [editPlanoAtivo, setEditPlanoAtivo] = useState(true);
   const [editPlanoPopular, setEditPlanoPopular] = useState(false);
   const [editPlanoRecursos, setEditPlanoRecursos] = useState("");
+  const [editPlanoModuloIds, setEditPlanoModuloIds] = useState<string[]>([]);
 
   // Modal de adicionar recurso
-  const [modalRecurso, setModalRecurso] = useState<{ planoId: string; planoNome: string } | null>(null);
+  const [modalRecurso, setModalRecurso] = useState<{
+    plano: PlanoItem;
+  } | null>(null);
   const [novoRecursoTexto, setNovoRecursoTexto] = useState("");
+
+  // Financeiro
+  const [financeiro, setFinanceiro] = useState<AdminConfigFinanceiroV2>({
+    multaAtraso: "2,00",
+    jurosMora: "1,00",
+    avisarDepois: "1",
+    descontoAntecipacao: "2,00",
+    avisarAntes: "5",
+    reenvioCobranca: "5",
+    diasBloqueio: "5",
+  });
+  const [ativarLembretes, setAtivarLembretes] = useState<boolean>(true);
+
+  // Integrações (exclusivo Asaas — chave efêmera apenas para validação transitória)
+  const [sandboxAtivo, setSandboxAtivo] = useState<boolean>(true);
+  const [apiKeyConfigurada, setApiKeyConfigurada] = useState<boolean>(false);
+  const [transientTestKey, setTransientTestKey] = useState<string>("");
+  const [validacaoGateway, setValidacaoGateway] = useState<{
+    valido?: boolean;
+    erro?: string;
+    mensagem?: string;
+    conta?: { saldo?: number };
+  } | null>(null);
+  const [testandoGateway, setTestandoGateway] = useState<boolean>(false);
+  const [feedbackMensagem, setFeedbackMensagem] = useState<string>("");
+
+  const carregarTudo = useCallback(async () => {
+    setLoading(true);
+    setErroSalvar(null);
+
+    const [cfgRes, planosRes, modulosRes] = await Promise.allSettled([
+      api.admin.getConfiguracoes(),
+      api.planos.listAdmin(),
+      api.modelos.listarCatalogo(),
+    ]);
+
+    const errs: string[] = [];
+
+    if (cfgRes.status === "fulfilled" && cfgRes.value) {
+      const cfg = cfgRes.value;
+      if (cfg.geral) {
+        if (cfg.geral.email) setEmail(cfg.geral.email);
+        if (typeof cfg.geral.manutencaoGlobal === "boolean") {
+          setManutencaoGlobal(cfg.geral.manutencaoGlobal);
+        }
+        if (typeof cfg.geral.whatsappNotif === "boolean") {
+          setWhatsappNotif(cfg.geral.whatsappNotif);
+        }
+      }
+      if (cfg.financeiro) {
+        setFinanceiro((prev) => ({ ...prev, ...cfg.financeiro }));
+      }
+      if (typeof cfg.ativarLembretes === "boolean") {
+        setAtivarLembretes(cfg.ativarLembretes);
+      }
+      if (cfg.segmentos) {
+        setSegmentos((prev) => ({
+          lojas: cfg.segmentos.lojas ?? prev.lojas,
+          mercados: cfg.segmentos.mercados ?? prev.mercados,
+          bares: cfg.segmentos.bares ?? prev.bares,
+          saloes: cfg.segmentos.saloes ?? prev.saloes,
+        }));
+      }
+      if (cfg.gateway_pagamento) {
+        setSandboxAtivo(Boolean(cfg.gateway_pagamento.sandbox));
+        setApiKeyConfigurada(Boolean(cfg.gateway_pagamento.apiKeyConfigurada));
+      }
+    } else if (cfgRes.status === "rejected") {
+      errs.push(cfgRes.reason?.message || "Erro ao carregar configurações.");
+    }
+
+    if (planosRes.status === "fulfilled" && Array.isArray(planosRes.value)) {
+      setPlanos(planosRes.value.map(parsePlanoAdminToItem));
+    } else if (planosRes.status === "rejected") {
+      errs.push(planosRes.reason?.message || "Erro ao carregar planos.");
+    }
+
+    if (modulosRes.status === "fulfilled" && Array.isArray(modulosRes.value)) {
+      setModulosCatalogo(modulosRes.value);
+    }
+
+    if (errs.length > 0) {
+      setErroSalvar(errs.join(" | "));
+    }
+
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    carregarTudo();
+  }, [carregarTudo]);
+
+  const parsePriceInput = (raw: string): number => {
+    const cleaned = raw
+      .replace(/R\$/gi, "")
+      .replace(/\s+/g, "")
+      .replace(/\./g, "")
+      .replace(",", ".");
+    const parsed = Number.parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  };
 
   const handleCriarPlanoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditPlanos) {
+      setErroSalvar("Seu nível de acesso não permite criar planos.");
+      return;
+    }
+    setErroSalvar(null);
+
     if (!novoPlanoNome.trim() || !novoPlanoPreco.trim()) {
-      alert("Por favor, preencha o nome e o preço do plano.");
+      setErroSalvar("Preencha o nome e o preço mensal do plano.");
+      return;
+    }
+
+    const cleanPrice = parsePriceInput(novoPlanoPreco);
+    if (Number.isNaN(cleanPrice) || cleanPrice < 0) {
+      setErroSalvar("Preço mensal inválido.");
       return;
     }
 
@@ -307,436 +464,261 @@ const ConfiguracoesSistema = () => {
       .map((r) => r.trim())
       .filter(Boolean);
 
-    const cleanPrice = parseFloat(novoPlanoPreco.replace("R$", "").replace(/\s/g, "").replace(",", ".")) || 0;
-    let realId = "";
+    const maxUsersNum = novoPlanoMaxUsuarios.trim()
+      ? Number.parseInt(novoPlanoMaxUsuarios.trim(), 10)
+      : undefined;
 
     try {
-      const created = await api.planos.create({
+      await api.planos.create({
         nome: novoPlanoNome.trim(),
         precoMensal: cleanPrice,
         recursos: recursosArray.join("\n"),
         ativo: true,
-        popular: novoPlanoPopular,
+        destaque: novoPlanoPopular,
+        ...(Number.isFinite(maxUsersNum) ? { maxUsuarios: maxUsersNum } : {}),
+        ...(novoPlanoModuloIds.length > 0 ? { moduloIds: novoPlanoModuloIds } : {}),
       });
-      if (created?.id) {
-        realId = created.id;
-      }
+
+      const refreshed = await api.planos.listAdmin();
+      setPlanos(refreshed.map(parsePlanoAdminToItem));
+
+      setNovoPlanoNome("");
+      setNovoPlanoPreco("");
+      setNovoPlanoMaxUsuarios("");
+      setNovoPlanoPopular(false);
+      setNovoPlanoRecursos("");
+      setNovoPlanoModuloIds([]);
+      setMostrarModalPlano(false);
+      setSalvoSucesso(true);
     } catch (err: any) {
-      console.error("Erro ao criar plano na API:", err);
-      alert("Erro ao criar plano no banco: " + (err.message || "Verifique se está logado como administrador."));
-      return;
+      setErroSalvar(err?.message || "Erro ao criar plano no Backend V2.");
     }
-
-    const novoPlanoObj: PlanoItem = {
-      id: realId || (novoPlanoNome.toLowerCase().replace(/\s+/g, "-") + "-" + Date.now()),
-      nome: novoPlanoNome.trim(),
-      preco: novoPlanoPreco.startsWith("R$") ? novoPlanoPreco.trim() : `R$ ${novoPlanoPreco.trim()}`,
-      popular: novoPlanoPopular,
-      recursos: recursosArray.length > 0 ? recursosArray : ["Suporte Básico"],
-    };
-
-    if (novoPlanoPopular) {
-      setPlanos((prev) =>
-        prev.map((p) => ({ ...p, popular: false })).concat(novoPlanoObj)
-      );
-      setDestaque((prev) => {
-        const next: DestaqueState = {};
-        Object.keys(prev).forEach((k) => (next[k] = false));
-        next[novoPlanoObj.id] = true;
-        return next;
-      });
-    } else {
-      setPlanos((prev) => [...prev, novoPlanoObj]);
-      setDestaque((prev) => ({ ...prev, [novoPlanoObj.id]: false }));
-    }
-
-    setNovoPlanoNome("");
-    setNovoPlanoPreco("");
-    setNovoPlanoPopular(false);
-    setNovoPlanoRecursos("");
-    setMostrarModalPlano(false);
   };
 
   const handleAbrirModalEditarPlano = (plano: PlanoItem) => {
     setModalEditarPlano(plano);
     setEditPlanoNome(plano.nome);
-    setEditPlanoPreco(plano.preco);
-    setEditPlanoPopular(plano.popular);
+    setEditPlanoPreco(plano.precoMensal.toFixed(2).replace(".", ","));
+    setEditPlanoMaxUsuarios(plano.maxUsuarios ? String(plano.maxUsuarios) : "");
+    setEditPlanoAtivo(plano.ativo);
+    setEditPlanoPopular(plano.destaque);
     setEditPlanoRecursos(plano.recursos.join("\n"));
+    setEditPlanoModuloIds(plano.moduloIds);
   };
 
   const handleSalvarEditarPlano = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditPlanos) {
+      setErroSalvar("Seu nível de acesso não permite editar planos.");
+      return;
+    }
     if (!modalEditarPlano || !editPlanoNome.trim() || !editPlanoPreco.trim()) return;
+    setErroSalvar(null);
+
+    const cleanPrice = parsePriceInput(editPlanoPreco);
+    if (Number.isNaN(cleanPrice) || cleanPrice < 0) {
+      setErroSalvar("Preço mensal inválido.");
+      return;
+    }
 
     const recursosArray = editPlanoRecursos
       .split("\n")
       .map((r) => r.trim())
       .filter(Boolean);
 
-    const cleanPrice = parseFloat(editPlanoPreco.replace("R$", "").replace(/\s/g, "").replace(",", ".")) || 0;
-    const precoFormatado = editPlanoPreco.startsWith("R$") ? editPlanoPreco.trim() : `R$ ${editPlanoPreco.trim()}`;
+    const maxUsersNum = editPlanoMaxUsuarios.trim()
+      ? Number.parseInt(editPlanoMaxUsuarios.trim(), 10)
+      : null;
 
     try {
       await api.planos.update(modalEditarPlano.id, {
         nome: editPlanoNome.trim(),
         precoMensal: cleanPrice,
         recursos: recursosArray.join("\n"),
-        popular: editPlanoPopular,
+        ativo: editPlanoAtivo,
+        destaque: editPlanoPopular,
+        maxUsuarios: maxUsersNum,
       });
+
+      await api.planos.atualizarModulos(modalEditarPlano.id, {
+        moduloIds: editPlanoModuloIds,
+      });
+
+      const refreshed = await api.planos.listAdmin();
+      setPlanos(refreshed.map(parsePlanoAdminToItem));
+      setModalEditarPlano(null);
+      setSalvoSucesso(true);
     } catch (err: any) {
-      console.warn("Aviso ao atualizar plano na API:", err);
+      setErroSalvar(err?.message || "Erro ao atualizar plano.");
     }
-
-    setPlanos((prev) =>
-      prev.map((p) => {
-        if (p.id === modalEditarPlano.id) {
-          return {
-            ...p,
-            nome: editPlanoNome.trim(),
-            preco: precoFormatado,
-            popular: editPlanoPopular,
-            recursos: recursosArray.length > 0 ? recursosArray : p.recursos,
-          };
-        }
-        return editPlanoPopular ? { ...p, popular: false } : p;
-      })
-    );
-
-    setDestaque((prev) => {
-      const next: DestaqueState = { ...prev };
-      if (editPlanoPopular) {
-        Object.keys(next).forEach((k) => (next[k] = false));
-        next[modalEditarPlano.id] = true;
-      } else {
-        next[modalEditarPlano.id] = false;
-      }
-      return next;
-    });
-
-    setModalEditarPlano(null);
   };
 
-  const handleAbrirModalRecurso = (planoId: string, planoNome: string) => {
-    setModalRecurso({ planoId, planoNome });
+  const handleAbrirModalRecurso = (plano: PlanoItem) => {
+    setModalRecurso({ plano });
     setNovoRecursoTexto("");
   };
 
-  const handleSalvarNovoRecurso = (e: React.FormEvent) => {
+  const handleSalvarNovoRecurso = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditPlanos) {
+      setErroSalvar("Seu nível de acesso não permite alterar recursos de planos.");
+      return;
+    }
     if (!modalRecurso || !novoRecursoTexto.trim()) return;
+    setErroSalvar(null);
 
-    setPlanos((prev) =>
-      prev.map((p) =>
-        p.id === modalRecurso.planoId
-          ? { ...p, recursos: [...p.recursos, novoRecursoTexto.trim()] }
-          : p
-      )
-    );
-
-    setNovoRecursoTexto("");
-    setModalRecurso(null);
+    const novosRecursos = [...modalRecurso.plano.recursos, novoRecursoTexto.trim()];
+    try {
+      await api.planos.update(modalRecurso.plano.id, {
+        recursos: novosRecursos.join("\n"),
+      });
+      const refreshed = await api.planos.listAdmin();
+      setPlanos(refreshed.map(parsePlanoAdminToItem));
+      setNovoRecursoTexto("");
+      setModalRecurso(null);
+      setSalvoSucesso(true);
+    } catch (err: any) {
+      setErroSalvar(err?.message || "Erro ao adicionar recurso ao plano.");
+    }
   };
 
-  const toggleDestaque = (planoId: string) => {
-    const proximoStatus = !destaque[planoId];
-
-    const novoDestaque: DestaqueState = {};
-    if (proximoStatus) {
-      Object.keys(destaque).forEach((k) => (novoDestaque[k] = false));
-      novoDestaque[planoId] = true;
-    } else {
-      Object.keys(destaque).forEach((k) => (novoDestaque[k] = false));
+  const toggleDestaque = async (plano: PlanoItem) => {
+    if (!canEditPlanos) {
+      setErroSalvar("Seu nível de acesso não permite alterar destaque de planos.");
+      return;
     }
-
-    setDestaque(novoDestaque);
-
-    setPlanos((prev) =>
-      prev.map((p) => ({
-        ...p,
-        popular: p.id === planoId ? proximoStatus : false,
-      }))
-    );
+    setErroSalvar(null);
+    try {
+      await api.planos.update(plano.id, {
+        destaque: !plano.destaque,
+      });
+      const refreshed = await api.planos.listAdmin();
+      setPlanos(refreshed.map(parsePlanoAdminToItem));
+    } catch (err: any) {
+      setErroSalvar(
+        err?.message || "Erro ao atualizar destaque do plano via PATCH /api/planos/:id.",
+      );
+    }
   };
 
   const handleDeletarPlano = async (planoId: string, planoNome: string) => {
-    if (confirm(`Deseja realmente excluir o plano "${planoNome}"?`)) {
-      try {
-        await api.planos.delete(planoId);
-      } catch (err: any) {
-        console.error("Aviso ao remover plano no banco:", err);
-        alert("Aviso: " + (err.message || "Erro ao remover plano"));
-      }
-      const planosRestantes = planos.filter((p) => p.id !== planoId);
-      setPlanos(planosRestantes);
-      setDestaque((prev) => {
-        const copy = { ...prev };
-        delete copy[planoId];
-        return copy;
-      });
+    if (!canEditPlanos) {
+      setErroSalvar("Seu nível de acesso não permite desativar planos.");
+      return;
+    }
+    setErroSalvar(null);
+    if (!confirm(`Deseja realmente desativar o plano "${planoNome}"?`)) return;
 
-      // Sincroniza imediatamente os planos restantes para desativar no banco
-      try {
-        await api.planos.sync(planosRestantes);
-      } catch (e) {
-        console.debug("Aviso na sincronização pós exclusão:", e);
-      }
+    try {
+      await api.planos.delete(planoId);
+      const refreshed = await api.planos.listAdmin();
+      setPlanos(refreshed.map(parsePlanoAdminToItem));
+      setSalvoSucesso(true);
+    } catch (err: any) {
+      setErroSalvar(err?.message || "Erro ao desativar plano.");
     }
   };
 
-  // Financeiro
-  const [financeiro, setFinanceiro] = useState<FinanceiroState>(
-    initialConfig?.financeiro ?? {
-      multaAtraso: "2,00",
-      jurosMora: "1,00",
-      avisarDepois: "1",
-      descontoAntecipacao: "2,00",
-      avisarAntes: "5",
-      reenvioCobranca: "5",
-      diasBloqueio: "5",
-    }
-  );
-  const [ativarLembretes, setAtivarLembretes] = useState<boolean>(initialConfig?.ativarLembretes ?? true);
-
-  // Integrações (exclusivo Asaas)
-  const [gatewayAtivo, setGatewayAtivo] = useState<string>("asaas");
-  const [sandbox, setSandbox] = useState<SandboxState>(
-    initialConfig?.sandbox ?? { asaas: true }
-  );
-  const [gatewayKeys, setGatewayKeys] = useState<Record<string, Record<string, string>>>({
-    asaas: { chave1: "", chave2: "" },
-  });
-  const [validacaoGateway, setValidacaoGateway] = useState<any>(null);
-  const [testandoGateway, setTestandoGateway] = useState<boolean>(false);
-  const [feedbackMensagem, setFeedbackMensagem] = useState<string>("");
-
-  const gatewaySelecionado = gateways[0];
-
-  // Carregar dados salvos, planos e configurações do banco/API na montagem
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem("nexaerp_system_config");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.email) setEmail(parsed.email);
-        if (typeof parsed.manutencaoGlobal === "boolean") setManutencaoGlobal(parsed.manutencaoGlobal);
-        if (typeof parsed.whatsappNotif === "boolean") setWhatsappNotif(parsed.whatsappNotif);
-        if (parsed.segmentos) setSegmentos(parsed.segmentos);
-        if (parsed.planos && Array.isArray(parsed.planos) && parsed.planos.length > 0) setPlanos(parsed.planos);
-        if (parsed.destaque) setDestaque(parsed.destaque);
-        if (parsed.financeiro) setFinanceiro(parsed.financeiro);
-        if (typeof parsed.ativarLembretes === "boolean") setAtivarLembretes(parsed.ativarLembretes);
-        if (parsed.sandbox) setSandbox({ asaas: parsed.sandbox.asaas !== false });
-
-        // NEXA-SEC-003: Remover quaisquer chaves de API anteriormente gravadas no localStorage
-        if (parsed.gatewayKeys || parsed.gateway_pagamento?.gatewayKeys) {
-          delete parsed.gatewayKeys;
-          if (parsed.gateway_pagamento) {
-            delete parsed.gateway_pagamento.gatewayKeys;
-          }
-          localStorage.setItem("nexaerp_system_config", JSON.stringify(parsed));
-        }
-      }
-    } catch (e) {
-      console.warn("Erro ao carregar configurações salvas:", e);
-    }
-
-    // Sincronizar configurações e chaves de pagamento com o backend
-    api.admin.getConfiguracoes()
-      .then((configs) => {
-        if (configs?.geral) {
-          if (configs.geral.email) setEmail(configs.geral.email);
-          if (typeof configs.geral.manutencaoGlobal === "boolean") setManutencaoGlobal(configs.geral.manutencaoGlobal);
-          if (typeof configs.geral.whatsappNotif === "boolean") setWhatsappNotif(configs.geral.whatsappNotif);
-        } else if (configs?.email) {
-          setEmail(configs.email);
-        }
-
-        if (configs?.financeiro) {
-          setFinanceiro((prev) => ({ ...prev, ...configs.financeiro }));
-        }
-
-        if (typeof configs?.ativarLembretes === "boolean") {
-          setAtivarLembretes(configs.ativarLembretes);
-        }
-
-        if (configs?.segmentos) {
-          setSegmentos((prev) => ({ ...prev, ...configs.segmentos }));
-        }
-
-        if (configs?.gateway_pagamento) {
-          const gw = configs.gateway_pagamento;
-          setGatewayAtivo("asaas");
-          if (gw.sandbox) setSandbox({ asaas: gw.sandbox.asaas !== false });
-          if (gw.gatewayKeys?.asaas) {
-            setGatewayKeys({ asaas: gw.gatewayKeys.asaas });
-          }
-          if (gw.asaasValidation) {
-            setValidacaoGateway(gw.asaasValidation);
-          }
-        }
-
-        if (configs?.destaque && typeof configs.destaque === "object") {
-          setDestaque(configs.destaque);
-        }
-      })
-      .catch((err) => {
-        console.debug("Configurações remotas não disponíveis:", err);
-      });
-
-    // Buscar planos da API para sincronizar
-    api.planos.list()
-      .then((apiPlanos) => {
-        if (apiPlanos && Array.isArray(apiPlanos) && apiPlanos.length > 0) {
-          const mapped: PlanoItem[] = apiPlanos.map((p: any) => ({
-            id: p.id,
-            nome: p.nome,
-            preco: `R$ ${(p.preco_mensal || 0).toFixed(2).replace(".", ",")}`,
-            popular: Boolean(p.popular ?? p.destaque ?? false),
-            recursos: typeof p.recursos === "string"
-              ? p.recursos.split(/[,•\n]/).map((r: string) => r.trim()).filter(Boolean)
-              : Array.isArray(p.recursos)
-              ? p.recursos
-              : ["Recursos Inclusos"],
-          }));
-          setPlanos(mapped);
-          setDestaque(Object.fromEntries(mapped.map((m) => [m.id, Boolean(m.popular)])));
-        }
-      })
-      .catch((err) => {
-        console.debug("Planos locais em uso:", err);
-      });
-  }, []);
-
   const handleTestarGateway = async () => {
+    if (!canEditConfig) {
+      setErroSalvar("Seu nível de acesso não permite validar credenciais do gateway.");
+      return;
+    }
     setTestandoGateway(true);
+    setFeedbackMensagem("");
     try {
-      const keys = gatewayKeys.asaas || {};
       const res = await api.admin.testarGateway({
         gateway: "asaas",
-        chave1: keys.chave1 || "",
-        chave2: keys.chave2 || "",
-        sandbox: sandbox.asaas !== false,
+        ...(transientTestKey.trim() ? { chave1: transientTestKey.trim() } : {}),
+        sandbox: sandboxAtivo,
       });
 
       if (res?.resultado) {
         setValidacaoGateway(res.resultado);
       }
-      setFeedbackMensagem(res?.resultado?.mensagem || res?.message || "Teste concluído!");
+      setFeedbackMensagem(
+        res?.resultado?.mensagem || res?.message || "Teste concluído!",
+      );
     } catch (err: any) {
-      setFeedbackMensagem(`Erro ao testar gateway Asaas: ${err.message}`);
+      setValidacaoGateway({ valido: false, erro: err?.message });
+      setFeedbackMensagem(`Erro ao testar gateway Asaas: ${err?.message || "falha"}`);
     } finally {
       setTestandoGateway(false);
     }
   };
 
   const salvarAlteracoes = async () => {
+    if (!canEditConfig) {
+      setErroSalvar("Seu nível de acesso permite apenas visualização nesta seção.");
+      return;
+    }
     setErroSalvar(null);
     setSalvoSucesso(false);
-    const errosOcorridos: string[] = [];
-
-    // Garantir sincronia entre planos e o mapa de destaque
-    const planosAtualizados = planos.map((p) => ({
-      ...p,
-      popular: Boolean(destaque[p.id]),
-    }));
-
-    // NEXA-SEC-003: Nunca persistir gatewayKeys (chaves de API secretas) no localStorage do navegador
-    const configToSave = {
-      email,
-      manutencaoGlobal,
-      whatsappNotif,
-      segmentos,
-      planos: planosAtualizados,
-      destaque,
-      financeiro,
-      ativarLembretes,
-      sandbox: { asaas: sandbox.asaas !== false },
-      gateway_pagamento: {
-        ativo: "asaas",
-        sandbox: { asaas: sandbox.asaas !== false },
-      },
-      updatedAt: new Date().toISOString(),
-    };
+    setSaving(true);
 
     try {
-      localStorage.setItem("nexaerp_system_config", JSON.stringify(configToSave));
-    } catch (e) {
-      console.error("Erro ao salvar no storage local:", e);
-    }
-
-    try {
-      await api.planos.sync(planosAtualizados);
-    } catch (err: any) {
-      console.error("Erro ao sincronizar planos no banco:", err);
-      errosOcorridos.push(`Planos: ${err.message || "Falha ao sincronizar planos"}`);
-    }
-
-    try {
-      const res = await api.admin.salvarConfiguracoes({
+      const payload = sanitizeAdminConfigPayloadV2({
         geral: {
           email,
           manutencaoGlobal,
           whatsappNotif,
         },
-        destaque,
         financeiro,
-        segmentos,
         ativarLembretes,
+        segmentos,
         gateway_pagamento: {
           ativo: "asaas",
-          sandbox: { asaas: sandbox.asaas !== false },
-          gatewayKeys: {
-            asaas: gatewayKeys.asaas || { chave1: "", chave2: "" },
-          },
+          sandbox: sandboxAtivo,
         },
       });
 
-      if (res?.validation) {
-        setValidacaoGateway(res.validation);
-      }
+      const res = await api.admin.salvarConfiguracoes(payload);
       if (res?.message) {
         setFeedbackMensagem(res.message);
       }
+      setSalvoSucesso(true);
+      setTimeout(() => setSalvoSucesso(false), 4000);
     } catch (err: any) {
-      console.error("Erro ao sincronizar configurações no banco:", err);
-      errosOcorridos.push(`Configurações: ${err.message || "Falha ao salvar configurações"}`);
+      setErroSalvar(err?.message || "Falha ao salvar configurações no Backend V2.");
+    } finally {
+      setSaving(false);
     }
+  };
 
-    // NEXA-FUNC-005: Se ocorrer erro na sincronização com o backend, exibir apenas o erro (sem falso sucesso)
-    if (errosOcorridos.length > 0) {
-      setErroSalvar(errosOcorridos.join(" | "));
-      return;
+  const toggleModuloSelection = (
+    id: string,
+    selected: string[],
+    setter: (next: string[]) => void,
+  ) => {
+    if (selected.includes(id)) {
+      setter(selected.filter((x) => x !== id));
+    } else {
+      setter([...selected, id]);
     }
-
-    setSalvoSucesso(true);
-    setTimeout(() => {
-      setSalvoSucesso(false);
-    }, 4000);
   };
 
   return (
     <AdminLayout>
       <div className="min-h-screen bg-gray-50 p-8">
         <div className="max-w-7xl mx-auto">
-          {/* Alerta de confirmação ao salvar */}
           {salvoSucesso && (
             <div className="mb-6 flex items-center justify-between rounded-lg bg-emerald-500 p-4 text-white shadow-lg transition-all">
               <div className="flex items-center gap-2">
                 <CheckIcon className="w-5 h-5 font-bold" />
-                <span className="font-semibold text-sm">Configurações salvas com sucesso!</span>
+                <span className="font-semibold text-sm">
+                  Operação salva no Backend V2 com sucesso!
+                </span>
               </div>
             </div>
           )}
 
-          {/* Alerta de erro ao salvar */}
           {erroSalvar && (
             <div className="mb-6 flex items-center justify-between rounded-lg bg-red-600 p-4 text-white shadow-lg transition-all">
               <div className="flex items-center gap-2">
-                <span className="font-bold">❌</span>
                 <span className="font-semibold text-sm">{erroSalvar}</span>
               </div>
               <button
+                type="button"
                 onClick={() => setErroSalvar(null)}
                 className="text-white/80 hover:text-white text-xs font-bold px-2 py-1 bg-red-700 rounded"
               >
@@ -745,23 +727,34 @@ const ConfiguracoesSistema = () => {
             </div>
           )}
 
+          {!canEditConfig && adminNivel !== null && (
+            <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              Acesso somente leitura ({mapAdminNivelLabel(adminNivel)}): apenas administradores
+              (admin/superadmin) podem alterar configurações globais, planos ou validar credenciais.
+            </div>
+          )}
+
           {/* Título + botão salvar */}
           <div className="flex items-center justify-between mb-8">
             <div>
               <h1 className="text-2xl font-bold text-blue-700">Configurações do Sistema</h1>
-              <p className="text-gray-500 text-sm">Área de gerenciamento de planos e integrações do sistema.</p>
+              <p className="text-gray-500 text-sm">
+                Gerenciamento de regras globais, segmentos, planos comerciais e gateway Asaas.
+              </p>
             </div>
             <button
+              type="button"
+              disabled={saving || loading || !canEditConfig}
               onClick={salvarAlteracoes}
-              className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium px-4 py-2 rounded-md transition-colors cursor-pointer"
+              className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium px-4 py-2 rounded-md transition-colors cursor-pointer"
             >
               <BookmarkSquareIcon className="w-4 h-4" />
-              Salvar Alterações
+              {saving ? "Salvando..." : "Salvar Alterações"}
             </button>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-6 items-start">
-            {/* Navegação lateral das seções */}
+            {/* Navegação lateral */}
             <div className="space-y-3">
               {secoes.map((secao) => {
                 const Icon = secao.icon;
@@ -769,9 +762,12 @@ const ConfiguracoesSistema = () => {
                 return (
                   <button
                     key={secao.id}
+                    type="button"
                     onClick={() => setSecaoAtiva(secao.id)}
                     className={`w-full flex items-center gap-3 rounded-xl border p-4 text-left transition-colors bg-white ${
-                      ativo ? "border-blue-400 ring-1 ring-blue-400 bg-blue-50/50" : "border-gray-200 hover:bg-gray-50"
+                      ativo
+                        ? "border-blue-400 ring-1 ring-blue-400 bg-blue-50/50"
+                        : "border-gray-200 hover:bg-gray-50"
                     }`}
                   >
                     <div className="w-10 h-10 rounded-full bg-blue-500 flex items-center justify-center shrink-0">
@@ -781,7 +777,9 @@ const ConfiguracoesSistema = () => {
                       <p className="text-sm font-semibold text-gray-900">{secao.titulo}</p>
                       <p className="text-xs text-gray-400">{secao.subtitulo}</p>
                     </div>
-                    <ChevronRightIcon className={`w-4 h-4 shrink-0 ${ativo ? "text-blue-500" : "text-gray-300"}`} />
+                    <ChevronRightIcon
+                      className={`w-4 h-4 shrink-0 ${ativo ? "text-blue-500" : "text-gray-300"}`}
+                    />
                   </button>
                 );
               })}
@@ -789,7 +787,7 @@ const ConfiguracoesSistema = () => {
 
             {/* Painel de conteúdo */}
             <div>
-              {/* ---------------- GERAL ---------------- */}
+              {/* GERAL */}
               {secaoAtiva === "geral" && (
                 <Card>
                   <CardHeader>
@@ -811,103 +809,153 @@ const ConfiguracoesSistema = () => {
                       <div className="flex items-center gap-3">
                         <WrenchScrewdriverIcon className="w-5 h-5 text-gray-400" />
                         <div>
-                          <p className="text-sm font-semibold text-gray-800">Modo Manutenção Global</p>
+                          <p className="text-sm font-semibold text-gray-800">
+                            Modo Manutenção Global
+                          </p>
                           <p className="text-xs text-gray-400">
                             Bloqueia acesso temporário de todos os clientes ao painel.
                           </p>
                         </div>
                       </div>
-                      <Toggle checked={manutencaoGlobal} onChange={() => setManutencaoGlobal((v) => !v)} onColor="#312e81" />
+                      <Toggle
+                        checked={manutencaoGlobal}
+                        disabled={!canEditConfig}
+                        onChange={() => setManutencaoGlobal((v) => !v)}
+                        onColor="#312e81"
+                        ariaLabel="Modo Manutenção Global"
+                      />
                     </div>
 
                     <div className="flex items-center justify-between bg-gray-50 rounded-lg p-4">
                       <div className="flex items-center gap-3">
                         <DevicePhoneMobileIcon className="w-5 h-5 text-gray-400" />
                         <div>
-                          <p className="text-sm font-semibold text-gray-800">Notificações WhatsApp</p>
+                          <p className="text-sm font-semibold text-gray-800">
+                            Notificações WhatsApp
+                          </p>
                           <p className="text-xs text-gray-400">
                             Enviar alertas automáticos de vencimento e boas-vindas.
                           </p>
                         </div>
                       </div>
-                      <Toggle checked={whatsappNotif} onChange={() => setWhatsappNotif((v) => !v)} />
+                      <Toggle
+                        checked={whatsappNotif}
+                        disabled={!canEditConfig}
+                        onChange={() => setWhatsappNotif((v) => !v)}
+                        ariaLabel="Notificações WhatsApp"
+                      />
                     </div>
                   </CardContent>
                 </Card>
               )}
 
-              {/* ---------------- MÓDULOS ---------------- */}
+              {/* SEGMENTOS E CATÁLOGO DE MÓDULOS */}
               {secaoAtiva === "modulos" && (
                 <Card>
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
                       <Square3Stack3DIcon className="w-5 h-5 text-gray-500" />
-                      Gestão de Segmentos
+                      Gestão de Segmentos Empresariais
                     </CardTitle>
                     <p className="text-xs text-gray-400 mt-1">
-                      Controle quais módulos estão disponíveis para venda. Use o &quot;Modo Manutenção&quot; para bloquear
-                      acesso a um segmento específico sem afetar os demais.
+                      Controle quais segmentos estão disponíveis na plataforma. Módulos
+                      comerciais são vinculados aos planos na aba &quot;Planos&quot;.
                     </p>
                   </CardHeader>
-                  <CardContent>
-                    <div className="flex justify-end gap-10 pr-2 mb-2 text-xs font-medium text-gray-400">
-                      <span>Disponível</span>
-                      <span>Manutenção</span>
+                  <CardContent className="space-y-6">
+                    <div>
+                      <div className="flex justify-end gap-10 pr-2 mb-2 text-xs font-medium text-gray-400">
+                        <span>Disponível</span>
+                        <span>Manutenção</span>
+                      </div>
+                      <div className="space-y-3">
+                        {SEGMENTOS_CATALOGO.map((seg) => {
+                          const Icon = seg.icon;
+                          const estado = segmentos[seg.id] ?? {
+                            disponivel: true,
+                            manutencao: false,
+                          };
+                          return (
+                            <div
+                              key={seg.id}
+                              className="flex items-center justify-between bg-gray-50 rounded-lg p-4"
+                            >
+                              <div className="flex items-center gap-3">
+                                <div
+                                  className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
+                                  style={{ backgroundColor: seg.cor }}
+                                >
+                                  <Icon className="w-5 h-5 text-white" />
+                                </div>
+                                <div>
+                                  <p className="text-sm font-semibold text-gray-800">
+                                    {seg.titulo}
+                                  </p>
+                                  <p className="text-xs text-gray-400">{seg.descricao}</p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-8">
+                                <Toggle
+                                  checked={estado.disponivel}
+                                  disabled={!canEditConfig}
+                                  ariaLabel={`Disponibilidade ${seg.titulo}`}
+                                  onChange={() =>
+                                    setSegmentos((prev) => ({
+                                      ...prev,
+                                      [seg.id]: {
+                                        disponivel: !prev[seg.id].disponivel,
+                                        manutencao: prev[seg.id].manutencao,
+                                      },
+                                    }))
+                                  }
+                                />
+                                <Toggle
+                                  checked={estado.manutencao}
+                                  disabled={!canEditConfig}
+                                  ariaLabel={`Manutenção ${seg.titulo}`}
+                                  onChange={() =>
+                                    setSegmentos((prev) => ({
+                                      ...prev,
+                                      [seg.id]: {
+                                        disponivel: prev[seg.id].disponivel,
+                                        manutencao: !prev[seg.id].manutencao,
+                                      },
+                                    }))
+                                  }
+                                  onColor="#312e81"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="space-y-3">
-                      {segmentosIniciais.map((seg) => {
-                        const Icon = seg.icon;
-                        const estado = segmentos?.[seg.id] ?? { disponivel: true, manutencao: false };
-                        return (
-                          <div key={seg.id} className="flex items-center justify-between bg-gray-50 rounded-lg p-4">
-                            <div className="flex items-center gap-3">
-                              <div
-                                className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-                                style={{ backgroundColor: seg.cor }}
-                              >
-                                <Icon className="w-5 h-5 text-white" />
-                              </div>
-                              <div>
-                                <p className="text-sm font-semibold text-gray-800">{seg.titulo}</p>
-                                <p className="text-xs text-gray-400">{seg.descricao}</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-8">
-                              <Toggle
-                                checked={estado.disponivel}
-                                onChange={() =>
-                                  setSegmentos((prev) => ({
-                                    ...prev,
-                                    [seg.id]: {
-                                      disponivel: !(prev?.[seg.id]?.disponivel ?? true),
-                                      manutencao: prev?.[seg.id]?.manutencao ?? false,
-                                    },
-                                  }))
-                                }
-                              />
-                              <Toggle
-                                checked={estado.manutencao}
-                                onChange={() =>
-                                  setSegmentos((prev) => ({
-                                    ...prev,
-                                    [seg.id]: {
-                                      disponivel: prev?.[seg.id]?.disponivel ?? true,
-                                      manutencao: !(prev?.[seg.id]?.manutencao ?? false),
-                                    },
-                                  }))
-                                }
-                                onColor="#312e81"
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
+
+                    <div className="border-t pt-4">
+                      <p className="text-xs font-semibold text-gray-600 mb-2">
+                        Catálogo de Módulos Comerciais (somente leitura na API V2):
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {modulosCatalogo.map((m) => (
+                          <span
+                            key={m.id}
+                            className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-800"
+                          >
+                            {m.nome} ({m.slug})
+                          </span>
+                        ))}
+                        {modulosCatalogo.length === 0 && (
+                          <span className="text-xs text-gray-400">
+                            Nenhum módulo comercial retornado pelo catálogo.
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </CardContent>
                 </Card>
               )}
 
-              {/* ---------------- PLANOS ---------------- */}
+              {/* PLANOS */}
               {secaoAtiva === "planos" && (
                 <Card>
                   <CardHeader className="flex flex-row items-center justify-between space-y-0">
@@ -915,81 +963,133 @@ const ConfiguracoesSistema = () => {
                       <CreditCardIcon className="w-5 h-5 text-gray-500" />
                       Planos de Assinatura
                     </CardTitle>
-                    <button
-                      onClick={() => setMostrarModalPlano(true)}
-                      className="flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
-                    >
-                      <PlusIcon className="w-4 h-4" />
-                      Criar Plano
-                    </button>
+                    {canEditPlanos && (
+                      <button
+                        type="button"
+                        onClick={() => setMostrarModalPlano(true)}
+                        className="flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 cursor-pointer"
+                      >
+                        <PlusIcon className="w-4 h-4" />
+                        Criar Plano
+                      </button>
+                    )}
                   </CardHeader>
                   <CardContent>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                      {planos.map((plano) => (
-                        <div
-                          key={plano.id}
-                          className={`relative rounded-xl border overflow-hidden flex flex-col ${
-                            plano.popular ? "border-blue-400 ring-1 ring-blue-400" : "border-gray-200"
-                          }`}
-                        >
-                          {plano.popular && (
-                            <div className="bg-blue-500 text-white text-[11px] font-semibold text-center py-1">
-                              MAIS POPULAR
-                            </div>
-                          )}
-                          <div className="p-5 flex flex-col flex-1">
-                            <p className="font-semibold text-gray-900">{plano.nome}</p>
-                            <p className="text-2xl font-bold text-gray-900 mt-1">
-                              {plano.preco}
-                              <span className="text-sm font-normal text-gray-400"> /mês</span>
-                            </p>
-                            <p className="text-[11px] font-semibold text-gray-400 mt-4 mb-2 tracking-wide">
-                              RECURSOS INCLUÍDOS · {plano.recursos.length} itens
-                            </p>
-                            <ul className="space-y-2 flex-1">
-                              {plano.recursos.map((r, i) => (
-                                <li key={i} className="flex items-center gap-2 text-sm text-gray-600">
-                                  <CheckIcon className="w-4 h-4 text-emerald-500 shrink-0" />
-                                  {r}
-                                </li>
-                              ))}
-                            </ul>
-                            <button
-                              onClick={() => handleAbrirModalRecurso(plano.id, plano.nome)}
-                              className="flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 mt-3 cursor-pointer"
-                            >
-                              <PlusIcon className="w-3.5 h-3.5" />
-                              Adicionar Recurso
-                            </button>
-                            <div className="flex items-center justify-between mt-4 pt-4 border-t border-gray-100">
-                              <div className="flex items-center gap-2">
-                                <Toggle
-                                  checked={!!destaque[plano.id]}
-                                  onChange={() => toggleDestaque(plano.id)}
-                                />
-                                <span className="text-[11px] font-semibold text-gray-500 tracking-wide">DESTAQUE</span>
+                    {planos.length === 0 ? (
+                      <p className="py-8 text-center text-sm text-gray-500">
+                        {loading
+                          ? "Carregando planos do Backend V2..."
+                          : "Nenhum plano encontrado em GET /api/planos/admin/todos."}
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                        {planos.map((plano) => (
+                          <div
+                            key={plano.id}
+                            className={`relative rounded-xl border overflow-hidden flex flex-col ${
+                              plano.destaque
+                                ? "border-blue-400 ring-1 ring-blue-400"
+                                : "border-gray-200"
+                            } ${!plano.ativo ? "opacity-60" : ""}`}
+                          >
+                            {plano.destaque && (
+                              <div className="bg-blue-500 text-white text-[11px] font-semibold text-center py-1">
+                                MAIS POPULAR
                               </div>
-                              <div className="flex items-center gap-2">
+                            )}
+                            <div className="p-5 flex flex-col flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="font-semibold text-gray-900">{plano.nome}</p>
+                                {!plano.ativo && (
+                                  <span className="rounded bg-gray-200 px-2 py-0.5 text-[10px] font-semibold text-gray-700">
+                                    INATIVO
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-2xl font-bold text-gray-900 mt-1">
+                                {formatCurrency(plano.precoMensal)}
+                                <span className="text-sm font-normal text-gray-400"> /mês</span>
+                              </p>
+                              <p className="text-xs text-gray-400">
+                                Anual: {formatCurrency(plano.precoAnual)}
+                                {plano.maxUsuarios ? ` · Até ${plano.maxUsuarios} usuários` : ""}
+                              </p>
+
+                              {plano.moduloNomes.length > 0 && (
+                                <div className="mt-3 flex flex-wrap gap-1">
+                                  {plano.moduloNomes.map((nomeMod) => (
+                                    <span
+                                      key={nomeMod}
+                                      className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700"
+                                    >
+                                      {nomeMod}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <p className="text-[11px] font-semibold text-gray-400 mt-4 mb-2 tracking-wide">
+                                RECURSOS INCLUÍDOS · {plano.recursos.length} itens
+                              </p>
+                              <ul className="space-y-2 flex-1">
+                                {plano.recursos.map((r, i) => (
+                                  <li
+                                    key={i}
+                                    className="flex items-center gap-2 text-sm text-gray-600"
+                                  >
+                                    <CheckIcon className="w-4 h-4 text-emerald-500 shrink-0" />
+                                    {r}
+                                  </li>
+                                ))}
+                              </ul>
+                              {canEditPlanos && (
                                 <button
-                                  onClick={() => handleAbrirModalEditarPlano(plano)}
-                                  className="text-gray-400 hover:text-blue-600 cursor-pointer p-1 transition-colors"
-                                  title="Editar Plano"
+                                  type="button"
+                                  onClick={() => handleAbrirModalRecurso(plano)}
+                                  className="flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 mt-3 cursor-pointer"
                                 >
-                                  <PencilSquareIcon className="w-4 h-4" />
+                                  <PlusIcon className="w-3.5 h-3.5" />
+                                  Adicionar Recurso
                                 </button>
-                                <button
-                                  onClick={() => handleDeletarPlano(plano.id, plano.nome)}
-                                  className="text-gray-300 hover:text-red-500 cursor-pointer p-1 transition-colors"
-                                  title="Excluir Plano"
-                                >
-                                  <TrashIcon className="w-4 h-4" />
-                                </button>
+                              )}
+                              <div className="flex items-center justify-between mt-4 pt-4 border-t border-gray-100">
+                                <div className="flex items-center gap-2">
+                                  <Toggle
+                                    checked={plano.destaque}
+                                    disabled={!canEditPlanos}
+                                    ariaLabel={`Destaque ${plano.nome}`}
+                                    onChange={() => toggleDestaque(plano)}
+                                  />
+                                  <span className="text-[11px] font-semibold text-gray-500 tracking-wide">
+                                    DESTAQUE
+                                  </span>
+                                </div>
+                                {canEditPlanos && (
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAbrirModalEditarPlano(plano)}
+                                      className="text-gray-400 hover:text-blue-600 cursor-pointer p-1 transition-colors"
+                                      title="Editar Plano"
+                                    >
+                                      <PencilSquareIcon className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeletarPlano(plano.id, plano.nome)}
+                                      className="text-gray-300 hover:text-red-500 cursor-pointer p-1 transition-colors"
+                                      title="Desativar Plano"
+                                    >
+                                      <TrashIcon className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               )}
@@ -1000,11 +1100,16 @@ const ConfiguracoesSistema = () => {
                   <div className="bg-white rounded-xl p-6 w-full max-w-md shadow-xl">
                     <h3 className="text-lg font-bold text-gray-900 mb-2">Adicionar Recurso</h3>
                     <p className="text-sm text-gray-500 mb-4">
-                      Plano: <span className="font-semibold text-gray-800">{modalRecurso.planoNome}</span>
+                      Plano:{" "}
+                      <span className="font-semibold text-gray-800">
+                        {modalRecurso.plano.nome}
+                      </span>
                     </p>
                     <form onSubmit={handleSalvarNovoRecurso} className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Nome do Recurso</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Nome do Recurso
+                        </label>
                         <input
                           type="text"
                           placeholder="Ex: Suporte VIP 24/7"
@@ -1037,11 +1142,13 @@ const ConfiguracoesSistema = () => {
               {/* Modal de Criar Plano */}
               {mostrarModalPlano && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                  <div className="bg-white rounded-xl p-6 w-full max-w-md shadow-xl">
+                  <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto shadow-xl">
                     <h3 className="text-lg font-bold text-gray-900 mb-4">Criar Novo Plano</h3>
                     <form onSubmit={handleCriarPlanoSubmit} className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Nome do Plano</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Nome do Plano
+                        </label>
                         <input
                           type="text"
                           placeholder="Ex: Enterprise"
@@ -1051,21 +1158,68 @@ const ConfiguracoesSistema = () => {
                           className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                         />
                       </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Preço Mensal</label>
-                        <input
-                          type="text"
-                          placeholder="Ex: R$399,90"
-                          value={novoPlanoPreco}
-                          onChange={(e) => setNovoPlanoPreco(e.target.value)}
-                          required
-                          className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                        />
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                            Preço Mensal
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="Ex: 399,90"
+                            value={novoPlanoPreco}
+                            onChange={(e) => setNovoPlanoPreco(e.target.value)}
+                            required
+                            className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                            Máx. Usuários
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            placeholder="Opcional"
+                            value={novoPlanoMaxUsuarios}
+                            onChange={(e) => setNovoPlanoMaxUsuarios(e.target.value)}
+                            className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                          />
+                        </div>
                       </div>
+                      {modulosCatalogo.length > 0 && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                            Módulos Comerciais Inclusos
+                          </label>
+                          <div className="space-y-1.5 rounded-md border border-gray-200 p-2.5 max-h-32 overflow-y-auto">
+                            {modulosCatalogo.map((m) => (
+                              <label
+                                key={m.id}
+                                className="flex items-center gap-2 text-xs text-gray-700"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={novoPlanoModuloIds.includes(m.id)}
+                                  onChange={() =>
+                                    toggleModuloSelection(
+                                      m.id,
+                                      novoPlanoModuloIds,
+                                      setNovoPlanoModuloIds,
+                                    )
+                                  }
+                                />
+                                <span>{m.nome}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Recursos (um por linha)</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Recursos (um por linha)
+                        </label>
                         <textarea
-                          placeholder="Usuários Ilimitados&#10;Suporte VIP 24h&#10;Servidor Dedicado"
+                          placeholder="Usuários Ilimitados&#10;Suporte VIP 24h"
                           value={novoPlanoRecursos}
                           onChange={(e) => setNovoPlanoRecursos(e.target.value)}
                           rows={4}
@@ -1073,8 +1227,13 @@ const ConfiguracoesSistema = () => {
                         />
                       </div>
                       <div className="flex items-center gap-2 pt-2">
-                        <Toggle checked={novoPlanoPopular} onChange={() => setNovoPlanoPopular(!novoPlanoPopular)} />
-                        <span className="text-sm text-gray-700 font-medium">Marcar como Mais Popular</span>
+                        <Toggle
+                          checked={novoPlanoPopular}
+                          onChange={() => setNovoPlanoPopular(!novoPlanoPopular)}
+                        />
+                        <span className="text-sm text-gray-700 font-medium">
+                          Marcar como Mais Popular (destaque único)
+                        </span>
                       </div>
 
                       <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
@@ -1100,11 +1259,13 @@ const ConfiguracoesSistema = () => {
               {/* Modal de Editar Plano */}
               {modalEditarPlano && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                  <div className="bg-white rounded-xl p-6 w-full max-w-md shadow-xl">
+                  <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto shadow-xl">
                     <h3 className="text-lg font-bold text-gray-900 mb-4">Editar Plano</h3>
                     <form onSubmit={handleSalvarEditarPlano} className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Nome do Plano</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Nome do Plano
+                        </label>
                         <input
                           type="text"
                           value={editPlanoNome}
@@ -1113,19 +1274,64 @@ const ConfiguracoesSistema = () => {
                           className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                         />
                       </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Preço Mensal</label>
-                        <input
-                          type="text"
-                          placeholder="Ex: R$ 129,90"
-                          value={editPlanoPreco}
-                          onChange={(e) => setEditPlanoPreco(e.target.value)}
-                          required
-                          className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                        />
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                            Preço Mensal
+                          </label>
+                          <input
+                            type="text"
+                            value={editPlanoPreco}
+                            onChange={(e) => setEditPlanoPreco(e.target.value)}
+                            required
+                            className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                            Máx. Usuários
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={editPlanoMaxUsuarios}
+                            onChange={(e) => setEditPlanoMaxUsuarios(e.target.value)}
+                            className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                          />
+                        </div>
                       </div>
+                      {modulosCatalogo.length > 0 && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                            Módulos Comerciais Inclusos
+                          </label>
+                          <div className="space-y-1.5 rounded-md border border-gray-200 p-2.5 max-h-32 overflow-y-auto">
+                            {modulosCatalogo.map((m) => (
+                              <label
+                                key={m.id}
+                                className="flex items-center gap-2 text-xs text-gray-700"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={editPlanoModuloIds.includes(m.id)}
+                                  onChange={() =>
+                                    toggleModuloSelection(
+                                      m.id,
+                                      editPlanoModuloIds,
+                                      setEditPlanoModuloIds,
+                                    )
+                                  }
+                                />
+                                <span>{m.nome}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Recursos (um por linha)</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Recursos (um por linha)
+                        </label>
                         <textarea
                           value={editPlanoRecursos}
                           onChange={(e) => setEditPlanoRecursos(e.target.value)}
@@ -1133,9 +1339,23 @@ const ConfiguracoesSistema = () => {
                           className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                         />
                       </div>
-                      <div className="flex items-center gap-2 pt-2">
-                        <Toggle checked={editPlanoPopular} onChange={() => setEditPlanoPopular(!editPlanoPopular)} />
-                        <span className="text-sm text-gray-700 font-medium">Marcar como Mais Popular</span>
+                      <div className="flex items-center justify-between pt-2">
+                        <div className="flex items-center gap-2">
+                          <Toggle
+                            checked={editPlanoPopular}
+                            onChange={() => setEditPlanoPopular(!editPlanoPopular)}
+                          />
+                          <span className="text-sm text-gray-700 font-medium">
+                            Mais Popular
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Toggle
+                            checked={editPlanoAtivo}
+                            onChange={() => setEditPlanoAtivo(!editPlanoAtivo)}
+                          />
+                          <span className="text-sm text-gray-700 font-medium">Ativo</span>
+                        </div>
                       </div>
 
                       <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
@@ -1158,7 +1378,7 @@ const ConfiguracoesSistema = () => {
                 </div>
               )}
 
-              {/* ---------------- FINANCEIRO ---------------- */}
+              {/* FINANCEIRO */}
               {secaoAtiva === "financeiro" && (
                 <Card>
                   <CardHeader>
@@ -1169,8 +1389,8 @@ const ConfiguracoesSistema = () => {
                   </CardHeader>
                   <CardContent className="space-y-6">
                     <div className="bg-indigo-50 text-indigo-700 text-xs rounded-lg p-3">
-                      O sistema gera faturas automaticamente 5 dias antes do vencimento e envia lembretes via
-                      e-mail/WhatsApp (se ativado).
+                      O sistema gera faturas automaticamente antes do vencimento e envia
+                      lembretes via e-mail/WhatsApp quando ativado.
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1196,7 +1416,9 @@ const ConfiguracoesSistema = () => {
                         label="DESCONTO ANTECIPAÇÃO (%)"
                         suffix="%"
                         value={financeiro.descontoAntecipacao}
-                        onChange={(v) => setFinanceiro((p) => ({ ...p, descontoAntecipacao: v }))}
+                        onChange={(v) =>
+                          setFinanceiro((p) => ({ ...p, descontoAntecipacao: v }))
+                        }
                       />
                       <NumberField
                         label="AVISAR ANTES DE VENCER"
@@ -1221,20 +1443,27 @@ const ConfiguracoesSistema = () => {
                         <input
                           type="text"
                           value={financeiro.diasBloqueio}
-                          onChange={(e) => setFinanceiro((p) => ({ ...p, diasBloqueio: e.target.value }))}
+                          onChange={(e) =>
+                            setFinanceiro((p) => ({ ...p, diasBloqueio: e.target.value }))
+                          }
                           className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                         />
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="text-sm text-gray-600">Ativar Lembretes</span>
-                        <Toggle checked={ativarLembretes} onChange={() => setAtivarLembretes((v) => !v)} />
+                        <Toggle
+                          checked={ativarLembretes}
+                          disabled={!canEditConfig}
+                          onChange={() => setAtivarLembretes((v) => !v)}
+                          ariaLabel="Ativar Lembretes"
+                        />
                       </div>
                     </div>
                   </CardContent>
                 </Card>
               )}
 
-              {/* ---------------- INTEGRAÇÕES ---------------- */}
+              {/* INTEGRAÇÕES */}
               {secaoAtiva === "integracoes" && (
                 <Card>
                   <CardHeader>
@@ -1242,51 +1471,41 @@ const ConfiguracoesSistema = () => {
                       <PuzzlePieceIcon className="w-5 h-5 text-gray-500" />
                       Gateway de Pagamento (Asaas)
                     </CardTitle>
-                    <div className="flex items-center gap-5 border-b border-gray-100 pt-2">
-                      {gateways.map((g) => (
-                        <button
-                          key={g.id}
-                          onClick={() => setGatewayAtivo(g.id)}
-                          className={`text-sm pb-2 -mb-px border-b-2 transition-colors ${
-                            gatewayAtivo === g.id
-                              ? "border-blue-500 text-blue-600 font-medium"
-                              : "border-transparent text-gray-400 hover:text-gray-600"
-                          }`}
-                        >
-                          {g.label}
-                        </button>
-                      ))}
-                    </div>
                   </CardHeader>
                   <CardContent className="space-y-5">
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
+                          apiKeyConfigurada
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {apiKeyConfigurada
+                          ? "ASAAS_API_KEY configurada no servidor"
+                          : "ASAAS_API_KEY não configurada no servidor"}
+                      </span>
+
                       <div className="flex items-center gap-2">
                         <span className="text-sm text-gray-600">Modo Sandbox</span>
                         <Toggle
-                          checked={sandbox[gatewayAtivo]}
-                          onChange={() => setSandbox((p) => ({ ...p, [gatewayAtivo]: !p[gatewayAtivo] }))}
+                          checked={sandboxAtivo}
+                          disabled={!canEditConfig}
+                          onChange={() => setSandboxAtivo((prev) => !prev)}
                           onColor="#f59e0b"
+                          ariaLabel="Modo Sandbox Asaas"
                         />
                       </div>
                     </div>
 
-                    {gatewaySelecionado.campos.map((campo) => (
-                      <LabeledInput
-                        key={campo.chave}
-                        label={campo.label}
-                        placeholder={campo.placeholder}
-                        value={gatewayKeys[gatewayAtivo]?.[campo.chave] ?? ""}
-                        onChange={(val) =>
-                          setGatewayKeys((prev) => ({
-                            ...prev,
-                            [gatewayAtivo]: {
-                              ...(prev[gatewayAtivo] || {}),
-                              [campo.chave]: val,
-                            },
-                          }))
-                        }
-                      />
-                    ))}
+                    <LabeledInput
+                      label="API Key para teste transitório (não armazenada no banco)"
+                      type="password"
+                      placeholder="Deixe vazio para validar usando ASAAS_API_KEY do servidor"
+                      value={transientTestKey}
+                      onChange={setTransientTestKey}
+                      helper="Por segurança V2, credenciais secretas nunca são persistidas no navegador nem enviadas em PUT /api/admin/configuracoes."
+                    />
 
                     {/* Status de Validação e Botão de Teste */}
                     <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
@@ -1296,12 +1515,12 @@ const ConfiguracoesSistema = () => {
                             <span>Status de Validação:</span>
                             {validacaoGateway?.valido ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                 Conectado e Validado
                               </span>
                             ) : validacaoGateway?.erro ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
-                                <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+                                <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
                                 Falha na Conexão
                               </span>
                             ) : (
@@ -1313,8 +1532,8 @@ const ConfiguracoesSistema = () => {
                           {validacaoGateway?.conta && (
                             <p className="text-xs text-gray-500 mt-1">
                               {typeof validacaoGateway.conta.saldo === "number"
-                                ? `Conta Asaas verificada — Saldo disponível: R$ ${validacaoGateway.conta.saldo.toFixed(2).replace(".", ",")}`
-                                : `Conta Asaas conectada`}
+                                ? `Conta Asaas verificada — Saldo: ${formatCurrency(validacaoGateway.conta.saldo)}`
+                                : "Conta Asaas conectada"}
                             </p>
                           )}
                         </div>
@@ -1322,19 +1541,21 @@ const ConfiguracoesSistema = () => {
                         <button
                           type="button"
                           onClick={handleTestarGateway}
-                          disabled={testandoGateway}
-                          className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                          disabled={testandoGateway || !canEditConfig}
+                          className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
                         >
-                          {testandoGateway ? "Testando..." : "⚡ Validar Credenciais"}
+                          {testandoGateway ? "Testando..." : "Validar Credenciais"}
                         </button>
                       </div>
 
                       {feedbackMensagem && (
-                        <p className={`text-xs p-2.5 rounded-lg ${
-                          validacaoGateway?.valido
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-blue-50 text-blue-700 border border-blue-200"
-                        }`}>
+                        <p
+                          className={`text-xs p-2.5 rounded-lg ${
+                            validacaoGateway?.valido
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-blue-50 text-blue-700 border border-blue-200"
+                          }`}
+                        >
                           {feedbackMensagem}
                         </p>
                       )}
@@ -1348,15 +1569,17 @@ const ConfiguracoesSistema = () => {
                         <input
                           type="text"
                           readOnly
-                          value={gatewaySelecionado.webhook}
+                          value={ASAAS_WEBHOOK_PATH}
                           className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-500 bg-gray-50 focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => {
                             if (navigator.clipboard) {
-                              navigator.clipboard.writeText(gatewaySelecionado.webhook);
-                              alert("Webhook URL copiada para a área de transferência!");
+                              navigator.clipboard.writeText(ASAAS_WEBHOOK_PATH);
+                              setFeedbackMensagem(
+                                "Webhook URL copiada para a área de transferência.",
+                              );
                             }
                           }}
                           title="Copiar URL"
@@ -1366,7 +1589,8 @@ const ConfiguracoesSistema = () => {
                         </button>
                       </div>
                       <p className="text-xs text-gray-400 mt-1.5">
-                        Configure a URL no painel Asaas para receber notificações de pagamento.
+                        Configure esta rota no painel Asaas para receber notificações de
+                        pagamento.
                       </p>
                     </div>
                   </CardContent>

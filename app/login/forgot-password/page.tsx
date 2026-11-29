@@ -35,7 +35,7 @@ function ForgotPasswordContent() {
     } catch (err: any) {
       console.error("Aviso forgot-password:", err);
       const errorMsg =
-        err?.message || "E-mail não existe em nosso banco de dados.";
+        err?.message || "Não foi possível processar a solicitação. Tente novamente.";
       setError(errorMsg);
       setIsSubmitted(false);
     } finally {

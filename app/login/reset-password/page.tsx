@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 import { validarResetSenha, getMensagemForcaSenha } from "./resetConfig";
 import { api } from "@/lib/api";
-import { saveAuth, setUserModule, getUserModule } from "@/lib/auth";
+import { clearAuth } from "@/lib/auth";
 
 interface ForcaSenhaState {
   minimo8Caracteres?: boolean
@@ -21,11 +21,18 @@ export function ResetPasswordContent() {
     const searchParams = useSearchParams();
     const isPrimeiroAcesso = searchParams.get('primeiroAcesso') === 'true' || searchParams.get('firstAccess') === 'true';
     const emailFromQuery = searchParams.get('email') || '';
-    const moduloFromQuery = searchParams.get('modulo') || '';
 
     // Ler token tanto do query parameter (?token=) quanto do fragmento de hash (#access_token=)
     const tokenFromQuery = searchParams.get('token') || searchParams.get('access_token') || '';
     const [token, setToken] = useState(tokenFromQuery);
+
+    React.useEffect(() => {
+      if (!isPrimeiroAcesso) return;
+      const target = tokenFromQuery
+        ? `/login/primeiro-acesso?token=${encodeURIComponent(tokenFromQuery)}${emailFromQuery ? `&email=${encodeURIComponent(emailFromQuery)}` : ''}`
+        : `/login/primeiro-acesso?mode=authenticated${emailFromQuery ? `&email=${encodeURIComponent(emailFromQuery)}` : ''}`;
+      router.replace(target);
+    }, [isPrimeiroAcesso, tokenFromQuery, emailFromQuery, router]);
 
     React.useEffect(() => {
       if (!token && typeof window !== 'undefined') {
@@ -41,7 +48,6 @@ export function ResetPasswordContent() {
     }, [token]);
 
     const [userEmail, setUserEmail] = useState(emailFromQuery);
-    const [currentPassword, setCurrentPassword] = useState("");
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
     const [passwordError, setPasswordError] = useState("");
@@ -50,6 +56,7 @@ export function ResetPasswordContent() {
     const [submitError, setSubmitError] = useState("");
     const [mensagemForca, setMensagemForca] = useState("");
     const [success, setSuccess] = useState(false);
+    const [successMessage, setSuccessMessage] = useState("");
     const [isLoading, setIsLoading] = useState(false);
 
     const handlePasswordChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -87,12 +94,7 @@ export function ResetPasswordContent() {
       e.preventDefault();
       setSubmitError("");
 
-      if (isPrimeiroAcesso && !currentPassword) {
-        setSubmitError("Por favor, informe a senha atual ou temporária recebida.");
-        return;
-      }
-
-      if (!isPrimeiroAcesso && !token) {
+      if (!token) {
         setSubmitError("Token de recuperação não encontrado. Por favor, utilize o link recebido por e-mail para redefinir sua senha.");
         return;
       }
@@ -107,34 +109,35 @@ export function ResetPasswordContent() {
 
       try {
         setIsLoading(true);
-        if (isPrimeiroAcesso) {
-          const res = await api.auth.primeiroAcesso({
-            email: userEmail,
-            senhaAtual: currentPassword,
-            novaSenha: password,
-            confirmarNovaSenha: confirmPassword,
-          });
-          if (res.access_token) {
-            saveAuth(res.access_token, res.user);
-            const mod = moduloFromQuery || res.user?.tipo_negocio || getUserModule();
-            if (mod) {
-              setUserModule(mod);
-            }
-          }
-        } else {
-          await api.auth.resetPassword({
-            token,
-            novaSenha: password,
-            confirmarSenha: confirmPassword,
-          });
+        const res = await api.auth.resetPassword({
+          token,
+          novaSenha: password,
+          confirmarSenha: confirmPassword,
+          ...(userEmail.trim() ? { email: userEmail.trim() } : {}),
+        });
+        if (res && res.success === false) {
+          setSubmitError(res.message || "Não foi possível redefinir a senha.");
+          return;
+        }
+        clearAuth();
+        if (res?.message) {
+          setSuccessMessage(res.message);
         }
         setSuccess(true);
       } catch (err: any) {
-        setSubmitError(err.message || "Erro ao definir nova senha. Verifique os dados inseridos.");
+        setSubmitError(err?.message || "Erro ao definir nova senha. Verifique os dados inseridos.");
       } finally {
         setIsLoading(false);
       }
     };
+
+    if (isPrimeiroAcesso) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#1E40AF] text-white">
+          Carregando...
+        </div>
+      );
+    }
 return(
    <>
      <div className="fixed inset-0 -z-10">
@@ -171,26 +174,21 @@ return(
       />
       <div className="flex flex-col text-center gap-3">
         <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">
-          {isPrimeiroAcesso ? "Senha Definida com Sucesso!" : "Senha Alterada com Sucesso!"}
+          Senha Alterada com Sucesso!
         </h2>
         <p className="font-medium text-xs sm:text-sm text-gray-500">
-          {isPrimeiroAcesso
-            ? "Seu primeiro acesso foi validado no sistema. Você já pode acessar seu módulo contratado."
-            : "Sua senha foi atualizada. Agora você pode acessar o sistema com sua nova credencial."}
+          {successMessage || "Sua senha foi atualizada. Agora você pode acessar o sistema com sua nova credencial."}
         </p>
       </div>
       <button
         type="button"
         onClick={() => {
-          if (isPrimeiroAcesso) {
-            router.push(moduloFromQuery ? `/menu-modulos?modulo=${encodeURIComponent(moduloFromQuery)}` : "/menu-modulos");
-          } else {
-            router.push("/login");
-          }
+          clearAuth();
+          router.push("/login");
         }}
         className="w-full h-10 sm:h-12 text-white font-semibold text-xs sm:text-base rounded-lg transition mt-2 bg-[#1E40AF] cursor-pointer hover:bg-blue-700 shadow-md"
       >
-        {isPrimeiroAcesso ? "Acessar Módulo Contratado →" : "Ir para o Login"}
+        Ir para o Login
       </button>
       <div className="mt-1 pt-6 border-t border-gray-200 justify-center flex items-center gap-3">
         <p className="text-sm text-gray-500 font-medium">Problemas para acessar?</p>
@@ -217,19 +215,14 @@ return(
 
         <div className="flex flex-col text-center -mt-10">
           <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight">
-            {isPrimeiroAcesso ? "Primeiro Acesso · Criar Senha" : "Redefinir Senha"}
+            Redefinir Senha
           </h2>
-          {isPrimeiroAcesso && (
-            <p className="mt-1 text-xs text-gray-500 font-light max-w-xs">
-              Por segurança, cadastre sua nova senha definitiva para liberar seus módulos.
-            </p>
-          )}
         </div>
       </section>
 
       {/* FORM */}
       <form className="w-full flex flex-col gap-3.5 sm:mt-3 mb-2 p-3" onSubmit={handleSubmit}>
-        {!isPrimeiroAcesso && !token && (
+        {!token && (
           <div className="p-3 mb-2 text-xs text-amber-800 rounded-lg bg-amber-50 border border-amber-200" role="alert">
             Nenhum token de recuperação encontrado na URL. Para redefinir sua senha, utilize o link recebido por e-mail ou{" "}
             <a href="/login/forgot-password" className="font-semibold underline text-amber-900">
@@ -241,40 +234,6 @@ return(
         {submitError && (
           <div className="p-3.5 mb-2 text-xs text-red-800 rounded-lg bg-red-50 border border-red-200" role="alert">
             {submitError.split('\n').map((line, i) => <div key={i}>{line}</div>)}
-          </div>
-        )}
-
-        {/* E-MAIL (Em Primeiro Acesso) */}
-        {isPrimeiroAcesso && (
-          <div>
-            <label className="block text-xs font-medium text-gray-900 mb-1">
-              E-mail da Conta
-            </label>
-            <input
-              type="email"
-              value={userEmail}
-              onChange={(e) => setUserEmail(e.target.value)}
-              placeholder="Digite seu e-mail"
-              required
-              className="bg-[#F1F3F6] w-full rounded-lg text-xs sm:text-sm py-2 sm:py-2.5 px-3 outline-none focus:ring-2 focus:ring-indigo-500 transition font-light text-gray-700"
-            />
-          </div>
-        )}
-
-        {/* SENHA ATUAL / TEMPORÁRIA (Em Primeiro Acesso) */}
-        {isPrimeiroAcesso && (
-          <div>
-            <label className="block text-xs font-medium text-gray-900 mb-1">
-              Senha Atual / Temporária
-            </label>
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Digite a senha temporária recebida"
-              required
-              className="bg-[#F1F3F6] w-full rounded-lg text-xs sm:text-sm py-2 sm:py-2.5 px-3 outline-none focus:ring-2 focus:ring-indigo-500 transition font-light"
-            />
           </div>
         )}
 
@@ -412,8 +371,7 @@ return(
           !confirmPassword ||
           !!confirmPasswordError ||
           password !== confirmPassword ||
-          (isPrimeiroAcesso && !currentPassword) ||
-          (!isPrimeiroAcesso && !token)
+          !token
         }
         className={`
           w-full
@@ -424,17 +382,13 @@ return(
           rounded-lg
           transition
           mt-2
-          ${(isLoading || !password || !confirmPassword || confirmPasswordError || password !== confirmPassword || (isPrimeiroAcesso && !currentPassword))
+          ${(isLoading || !password || !confirmPassword || confirmPasswordError || password !== confirmPassword || !token)
             ? 'bg-gray-400 cursor-not-allowed opacity-60'
             : 'bg-indigo-600 hover:bg-indigo-500 cursor-pointer shadow-md'
           }
         `}
       >
-        {isLoading
-          ? "Processando..."
-          : isPrimeiroAcesso
-          ? "Salvar Senha e Acessar Módulos →"
-          : "Redefinir Senha"}
+        {isLoading ? "Processando..." : "Redefinir Senha"}
       </button>
     {/* CADASTRO */}
     

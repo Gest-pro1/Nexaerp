@@ -2,12 +2,21 @@
 
 import React from "react"
 
-import { useState, useEffect, ChangeEvent, FormEvent } from "react"
+import { useState, useEffect, useCallback, useRef, ChangeEvent, FormEvent } from "react"
 import { useRouter } from "next/navigation"
 import Image from "next/image"
 import { validarCadastro, validarCPF, validarEmail, validarCNPJ, validarTelefone, validarNome } from "./config"
-import { api } from '@/lib/api'
-import { setUserModule } from '@/lib/auth'
+import { api, type ModuloCatalogoV2, type RegisterRequestV2, type SegmentoCodigoV2 } from '@/lib/api'
+import {
+  buildPaymentUrl,
+  buildPlanDisplayData,
+  buildSucessoUrl,
+  formatCurrencyBrl,
+  isValidSegmentoCodigo,
+  isValidUuid,
+  resolveCicloCobranca,
+  type PlanDisplayData,
+} from '@/lib/checkout'
 
 import { useSearchParams } from "next/navigation"
 import { Suspense } from "react"
@@ -18,7 +27,13 @@ const BRAZILIAN_STATES = [
   "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO"
 ]
 
-const BUSINESS_TYPES = [
+interface BusinessTypeOption {
+  id: SegmentoCodigoV2
+  title: string
+  description: string
+}
+
+const DEFAULT_BUSINESS_TYPES: BusinessTypeOption[] = [
   {
     id: "lojas",
     title: "Lojas e Varejo",
@@ -41,31 +56,6 @@ const BUSINESS_TYPES = [
   },
 ]
 
-const PLANS = [
-  {
-    id: "standard",
-    name: "Standart",
-    monthlyPrice: 69.90,
-    annualPrice: 671.04,
-    features: "1 Usuário · Até 500 Notas/Mês",
-  },
-  {
-    id: "professional",
-    name: "Profissional",
-    monthlyPrice: 129.90,
-    annualPrice: 1247.04,
-    features: "3 Usuários · Notas Ilimitadas",
-    recommended: true,
-  },
-  {
-    id: "premium",
-    name: "Premium +",
-    monthlyPrice: 249.90,
-    annualPrice: 2399.04,
-    features: "Usuários Ilimitados · Multi-Lojas",
-  },
-]
-
 // Tipagem da resposta da API ViaCEP
 interface ViaCepResponse {
   erro?: boolean
@@ -81,54 +71,155 @@ function CadastroFormContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
 
-  const [availablePlans, setAvailablePlans] = useState(PLANS)
+  const [availablePlans, setAvailablePlans] = useState<PlanDisplayData[]>([])
+  const [planosLoading, setPlanosLoading] = useState(true)
+  const [planosError, setPlanosError] = useState<string | null>(null)
+  const [manutencaoGlobal, setManutencaoGlobal] = useState(false)
+  const [businessTypes, setBusinessTypes] = useState<BusinessTypeOption[]>(DEFAULT_BUSINESS_TYPES)
   const [segmentosConfig, setSegmentosConfig] = useState<Record<string, { disponivel: boolean; manutencao: boolean }>>({
     lojas: { disponivel: true, manutencao: false },
     saloes: { disponivel: true, manutencao: false },
     bares: { disponivel: true, manutencao: false },
     mercados: { disponivel: true, manutencao: false },
-  });
+  })
 
   const initialPlanParam = searchParams.get("plan")
   const initialFreqParam = searchParams.get("frequency")
 
-  const defaultPlanId = availablePlans.some(p => p.id === initialPlanParam)
-    ? (initialPlanParam as string)
-    : "professional"
+  // ── Tipo de negócio / plano ──
+  const [selectedBusinessType, setSelectedBusinessType] = useState<string>("lojas")
+  const [selectedPlan, setSelectedPlan] = useState<string>("")
+  const [isAnnual, setIsAnnual] = useState(initialFreqParam === "Ano")
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState("")
+  const pendingSessionRef = useRef<{
+    fingerprint: string
+    checkoutSessionId: string
+    pedidoId: string
+  } | null>(null)
+
+  const loadCatalogData = useCallback(async () => {
+    setPlanosLoading(true)
+    setPlanosError(null)
+
+    const [planosResult, configResult] = await Promise.allSettled([
+      api.planos.list(),
+      api.admin.getPublicConfig(),
+    ])
+
+    if (planosResult.status === "fulfilled") {
+      const apiPlanos = planosResult.value
+      if (!Array.isArray(apiPlanos) || apiPlanos.length === 0) {
+        setAvailablePlans([])
+        setSelectedPlan("")
+        setPlanosError("Nenhum plano disponível no catálogo oficial no momento.")
+      } else {
+        const needsCatalog = apiPlanos.some(
+          (p) =>
+            Array.isArray(p.modulos_inclusos) &&
+            p.modulos_inclusos.length > 0 &&
+            (!Array.isArray(p.modulos_detalhes) || p.modulos_detalhes.length === 0),
+        )
+        let catalogo: ModuloCatalogoV2[] = []
+        if (needsCatalog) {
+          catalogo = await api.modelos.listarCatalogo().catch(() => [])
+        }
+
+        const sorted = [...apiPlanos].sort(
+          (a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0),
+        )
+        const mapped = sorted.map((p) => buildPlanDisplayData(p, catalogo))
+        setAvailablePlans(mapped)
+        setSelectedPlan((prev) => {
+          if (initialPlanParam) {
+            const byParam = mapped.find(
+              (m) =>
+                m.id === initialPlanParam ||
+                m.codigo.toLowerCase() === initialPlanParam.toLowerCase() ||
+                m.name.toLowerCase() === initialPlanParam.toLowerCase(),
+            )
+            if (byParam) return byParam.id
+          }
+          if (prev && mapped.some((m) => m.id === prev)) {
+            return prev
+          }
+          const recommendedOrFirst = mapped.find((m) => m.recommended) || mapped[0]
+          return recommendedOrFirst?.id || ""
+        })
+        setPlanosError(null)
+      }
+    } else {
+      setAvailablePlans([])
+      setSelectedPlan("")
+      setPlanosError(
+        planosResult.reason?.message ||
+          "Não foi possível carregar os planos do servidor. Tente novamente.",
+      )
+    }
+
+    if (configResult.status === "fulfilled" && configResult.value) {
+      const configs = configResult.value
+      setManutencaoGlobal(Boolean(configs.manutencaoGlobal))
+
+      const baseSegs: Record<string, { disponivel: boolean; manutencao: boolean }> = {
+        lojas: { disponivel: true, manutencao: false },
+        saloes: { disponivel: true, manutencao: false },
+        bares: { disponivel: true, manutencao: false },
+        mercados: { disponivel: true, manutencao: false },
+      }
+      const mergedSegs: Record<string, { disponivel: boolean; manutencao: boolean }> =
+        Object.assign({}, baseSegs, configs.segmentos || {})
+
+      if (Array.isArray(configs.segmentosLista) && configs.segmentosLista.length > 0) {
+        const defaultByCode = new Map(DEFAULT_BUSINESS_TYPES.map((item) => [item.id, item]))
+        const nextList: BusinessTypeOption[] = []
+        for (const seg of [...configs.segmentosLista].sort(
+          (a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0),
+        )) {
+          if (!isValidSegmentoCodigo(seg.codigo)) continue
+          mergedSegs[seg.codigo] = {
+            disponivel: Boolean(seg.disponivel),
+            manutencao: Boolean(seg.em_manutencao),
+          }
+          const fallbackMeta = defaultByCode.get(seg.codigo)
+          nextList.push({
+            id: seg.codigo,
+            title: seg.nome || fallbackMeta?.title || seg.codigo,
+            description: seg.descricao || fallbackMeta?.description || "",
+          })
+        }
+        if (nextList.length > 0) {
+          setBusinessTypes(nextList)
+        }
+      }
+
+      setSegmentosConfig(mergedSegs)
+      setSelectedBusinessType((prev) => {
+        const currentCfg = mergedSegs[prev]
+        if (
+          isValidSegmentoCodigo(prev) &&
+          currentCfg &&
+          currentCfg.disponivel !== false &&
+          !currentCfg.manutencao
+        ) {
+          return prev
+        }
+        const firstActive = (Object.keys(mergedSegs) as string[]).find(
+          (codigo) =>
+            isValidSegmentoCodigo(codigo) &&
+            mergedSegs[codigo]?.disponivel !== false &&
+            !mergedSegs[codigo]?.manutencao,
+        )
+        return firstActive || ""
+      })
+    }
+
+    setPlanosLoading(false)
+  }, [initialPlanParam])
 
   useEffect(() => {
-    api.planos.list()
-      .then((apiPlanos) => {
-        if (apiPlanos && Array.isArray(apiPlanos) && apiPlanos.length > 0) {
-          const mapped = apiPlanos.map((p: any) => ({
-            id: p.id,
-            name: p.nome,
-            monthlyPrice: Number(p.preco_mensal) || 0,
-            annualPrice: Number(p.preco_anual) || (Number(p.preco_mensal) * 12 * 0.8),
-            features: typeof p.recursos === 'string'
-              ? p.recursos.split(/[,•\n]/).map((r: string) => r.trim()).filter(Boolean).join(' · ')
-              : Array.isArray(p.recursos)
-              ? p.recursos.join(' · ')
-              : 'Recursos inclusos',
-            recommended: Boolean(p.nome?.toLowerCase().includes('pro') || p.nome?.toLowerCase().includes('premium')),
-          }));
-          setAvailablePlans(mapped);
-          if (initialPlanParam) {
-            const found = mapped.find(m => m.id === initialPlanParam || m.name.toLowerCase() === initialPlanParam.toLowerCase());
-            if (found) setSelectedPlan(found.id);
-          }
-        }
-      })
-      .catch((err) => console.debug('Usando planos padrão no registro:', err));
-
-    api.admin.getPublicConfig()
-      .then((configs) => {
-        if (configs?.segmentos) {
-          setSegmentosConfig(configs.segmentos);
-        }
-      })
-      .catch((err) => console.debug('Configurações de segmentos locais:', err));
-  }, [initialPlanParam]);
+    loadCatalogData()
+  }, [loadCatalogData])
 
   // ── Dados da Empresa ──
   const [razaoSocial, setRazaoSocial] = useState("")
@@ -158,10 +249,7 @@ function CadastroFormContent() {
   const [email, setEmail] = useState("")
   const [emailError, setEmailError] = useState("")
 
-  // ── Tipo de negócio / plano ──
-  const [selectedBusinessType, setSelectedBusinessType] = useState("lojas")
-  const [selectedPlan, setSelectedPlan] = useState(defaultPlanId)
-  const [isAnnual, setIsAnnual] = useState(initialFreqParam === "Ano")
+  // ── Blur validators ──
 
   const handleRazaoSocialBlur = (e: ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value
@@ -314,8 +402,16 @@ function CadastroFormContent() {
     fetchCepData(e.target.value)
   }
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (isSubmitting) return
+
+    setSubmitError("")
+
+    if (manutencaoGlobal) {
+      setSubmitError("O cadastro de novas empresas está temporariamente suspenso para manutenção.")
+      return
+    }
 
     const resultadoValidacao = validarCadastro({
       razaoSocial,
@@ -329,53 +425,152 @@ function CadastroFormContent() {
       email,
     })
 
-    if (!resultadoValidacao.valido) {
-      alert("Erro ao cadastrar:\n\n" + resultadoValidacao.erros.join("\n"))
+    const extraErros: string[] = []
+    if (!rua || rua.trim().length < 3) {
+      setRuaError("Rua deve ter pelo menos 3 caracteres.")
+      extraErros.push("Rua deve ter pelo menos 3 caracteres.")
+    } else {
+      setRuaError("")
+    }
+
+    if (!numero || !numero.trim()) {
+      setNumeroError("Número é obrigatório.")
+      extraErros.push("Número é obrigatório.")
+    } else {
+      setNumeroError("")
+    }
+
+    if (!bairro || bairro.trim().length < 2) {
+      setBairroError("Bairro deve ter pelo menos 2 caracteres.")
+      extraErros.push("Bairro deve ter pelo menos 2 caracteres.")
+    } else {
+      setBairroError("")
+    }
+
+    const todosErros = [...resultadoValidacao.erros, ...extraErros]
+    if (todosErros.length > 0) {
+      setSubmitError(todosErros.join("\n"))
       return
     }
 
-    const callApi = async () => {
-      try {
-        const planos = await api.planos.list().catch(() => []);
-        const planSelected = availablePlans.find(p => p.id === selectedPlan);
-        const planName = planSelected?.name || 'Profissional';
-        const matchedPlano = Array.isArray(planos)
-          ? planos.find((p: any) => p.id === selectedPlan || p.nome?.toLowerCase() === planName.toLowerCase())
-          : undefined;
-        const resolvedPlanoId = matchedPlano?.id || (planSelected?.id && planSelected.id.length === 36 ? planSelected.id : undefined);
-        
-        const result = await api.auth.register({
-          razaoSocial: razaoSocial.trim(),
-          cnpj: cnpj.trim(),
-          email: email.trim(),
-          telefone: telefone.trim(),
-          cep: cep.trim(),
-          rua: rua.trim(),
-          numero: numero.trim(),
-          complemento: complemento?.trim() || undefined,
-          bairro: bairro.trim(),
-          uf: selectedState.trim(),
-          cidade: selectedCity.trim(),
-          responsavelNome: nomeCompleto.trim(),
-          responsavelCpf: cpf.trim(),
-          tipoNegocio: selectedBusinessType,
-          planoId: resolvedPlanoId,
-          tipoPlano: isAnnual ? 'Anual' : 'Mensal',
-        });
-        
-        setUserModule(selectedBusinessType);
-        
-        const price = isAnnual ? planSelected?.annualPrice : planSelected?.monthlyPrice;
-        const frequency = isAnnual ? 'Ano' : 'Mês';
-        const formattedPrice = `R$${(price ?? 0).toFixed(2).replace('.', ',')}`;
-        const empresaId = result?.empresaId || (result as any)?.id || (result as any)?.empresa?.id || '';
+    if (!isValidSegmentoCodigo(selectedBusinessType)) {
+      setSubmitError("Segmento inválido. Selecione lojas, mercados, bares ou saloes.")
+      return
+    }
 
-        router.push(`/payment?empresaId=${encodeURIComponent(empresaId)}&modulo=${encodeURIComponent(selectedBusinessType)}&plan=${encodeURIComponent(planName)}&frequency=${frequency}&price=${encodeURIComponent(formattedPrice)}&company=${encodeURIComponent(razaoSocial)}&email=${encodeURIComponent(email)}`);
-      } catch (err: any) {
-        alert('Erro ao cadastrar: ' + err.message);
+    const segStatus = segmentosConfig[selectedBusinessType]
+    if (segStatus && (segStatus.disponivel === false || segStatus.manutencao)) {
+      setSubmitError("O segmento selecionado está indisponível ou em manutenção no momento.")
+      return
+    }
+
+    const planSelected = availablePlans.find((p) => p.id === selectedPlan)
+    if (!planSelected || !isValidUuid(planSelected.id)) {
+      setSubmitError("Selecione um plano válido carregado do catálogo oficial.")
+      return
+    }
+
+    const cicloCobranca = resolveCicloCobranca(isAnnual)
+    const selectedPrice = isAnnual ? planSelected.annualPrice : planSelected.monthlyPrice
+    const fingerprint = [
+      planSelected.id,
+      cicloCobranca,
+      selectedBusinessType,
+      email.trim().toLowerCase(),
+      cnpj.replace(/\D/g, ""),
+    ].join("|")
+
+    setIsSubmitting(true)
+    try {
+      let checkoutSessionId: string | undefined
+      let createdPedidoId: string | undefined
+
+      if (selectedPrice > 0) {
+        if (pendingSessionRef.current && pendingSessionRef.current.fingerprint === fingerprint) {
+          checkoutSessionId = pendingSessionRef.current.checkoutSessionId
+          createdPedidoId = pendingSessionRef.current.pedidoId
+        } else {
+          const sessionRes = await api.pedidos.criarCheckoutSession({
+            planoId: planSelected.id,
+            cicloCobranca,
+            segmentoCodigo: selectedBusinessType,
+            clienteNome: nomeCompleto.trim(),
+            clienteEmail: email.trim().toLowerCase(),
+            clienteCpfCnpj: cnpj.trim(),
+            clienteTelefone: telefone.trim(),
+          })
+
+          if (!sessionRes?.success || !sessionRes?.checkoutSessionId) {
+            throw new Error("Não foi possível criar a sessão de checkout para o pedido.")
+          }
+
+          checkoutSessionId = sessionRes.checkoutSessionId
+          createdPedidoId = sessionRes.pedidoId
+          pendingSessionRef.current = {
+            fingerprint,
+            checkoutSessionId,
+            pedidoId: createdPedidoId,
+          }
+        }
       }
-    };
-    callApi();
+
+      const registerPayload: RegisterRequestV2 = {
+        razaoSocial: razaoSocial.trim(),
+        cnpj: cnpj.trim(),
+        email: email.trim(),
+        telefone: telefone.trim(),
+        cep: cep.trim(),
+        rua: rua.trim(),
+        numero: numero.trim(),
+        complemento: complemento?.trim() || undefined,
+        bairro: bairro.trim(),
+        uf: selectedState.trim().toUpperCase(),
+        cidade: selectedCity.trim(),
+        responsavelNome: nomeCompleto.trim(),
+        responsavelCpf: cpf.trim(),
+        planoId: planSelected.id,
+        segmentoCodigo: selectedBusinessType,
+        cicloCobranca,
+        ...(checkoutSessionId ? { checkoutSessionId } : {}),
+      }
+
+      const result = await api.auth.register(registerPayload)
+      if (!result?.success || !result?.empresaId) {
+        throw new Error(result?.message || "Não foi possível confirmar o cadastro da empresa.")
+      }
+
+      pendingSessionRef.current = null
+
+      if (result.planoGratuito || selectedPrice <= 0) {
+        router.push(
+          buildSucessoUrl({
+            empresaId: result.empresaId,
+            plan: planSelected.name,
+            frequency: isAnnual ? "Ano" : "Mês",
+            company: razaoSocial.trim(),
+            email: email.trim(),
+            modulo: selectedBusinessType,
+            planoGratuito: true,
+          }),
+        )
+        return
+      }
+
+      router.push(
+        buildPaymentUrl({
+          empresaId: result.empresaId,
+          faturaId: result.faturaId || undefined,
+          pedidoId: result.pedidoId || createdPedidoId || undefined,
+          assinaturaId: result.assinaturaId || undefined,
+          checkoutSessionId,
+          modulo: selectedBusinessType,
+        }),
+      )
+    } catch (err: any) {
+      setSubmitError(err?.message || "Erro ao cadastrar empresa. Tente novamente.")
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
@@ -431,7 +626,15 @@ function CadastroFormContent() {
           </div>
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-6">
+          <form onSubmit={handleSubmit} noValidate className="space-y-6">
+            {manutencaoGlobal && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+              >
+                O sistema encontra-se temporariamente em manutenção global. Novos cadastros estão pausados no momento.
+              </div>
+            )}
 
             {/* Dados da Empresa */}
             <div className="rounded-2xl bg-white p-6 shadow-sm">
@@ -702,7 +905,7 @@ function CadastroFormContent() {
                   <div>
                     <p className="font-semibold text-blue-950 text-sm">Primeiro acesso automatizado</p>
                     <p className="mt-0.5 text-blue-800 leading-relaxed font-normal">
-                      Não é necessário criar uma senha agora. Sua senha temporária de primeiro acesso será gerada automaticamente com segurança e enviada para o e-mail cadastrado assim que o pagamento for confirmado.
+                      Não é necessário criar uma senha agora. Após a confirmação do pagamento, enviaremos um link seguro de primeiro acesso para o e-mail cadastrado para você definir sua senha definitiva.
                     </p>
                   </div>
                 </div>
@@ -716,25 +919,26 @@ function CadastroFormContent() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <h3 className="font-semibold">
-                  Tipo de Negócio (Módulo) <span className="text-red-500">*</span>
+                  Tipo de Negócio (Segmento) <span className="text-red-500">*</span>
                 </h3>
               </div>
 
               <div className="grid gap-4 md:grid-cols-2">
-                {BUSINESS_TYPES.map((type) => {
+                {businessTypes.map((type) => {
                   const isSelected = selectedBusinessType === type.id
                   const segStatus = segmentosConfig[type.id] || { disponivel: true, manutencao: false }
                   const isDisponivel = segStatus.disponivel !== false
                   const isManutencao = Boolean(segStatus.manutencao)
+                  const isDisabled = !isDisponivel || isManutencao
 
                   return (
                     <button
                       key={type.id}
                       type="button"
-                      disabled={!isDisponivel}
-                      onClick={() => isDisponivel && setSelectedBusinessType(type.id)}
+                      disabled={isDisabled}
+                      onClick={() => !isDisabled && setSelectedBusinessType(type.id)}
                       className={`flex items-start gap-3 rounded-xl border-2 p-4 text-left transition-all ${
-                        !isDisponivel
+                        isDisabled
                           ? "border-gray-200 bg-gray-50 opacity-60 cursor-not-allowed"
                           : isSelected
                           ? "border-[#1f3fbf] bg-[#1f3fbf]/5 cursor-pointer"
@@ -742,7 +946,7 @@ function CadastroFormContent() {
                       }`}
                     >
                       <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
-                        !isDisponivel ? "bg-gray-200 text-gray-400" : isSelected ? "bg-[#1f3fbf] text-white" : "bg-gray-100 text-gray-500"
+                        isDisabled ? "bg-gray-200 text-gray-400" : isSelected ? "bg-[#1f3fbf] text-white" : "bg-gray-100 text-gray-500"
                       }`}>
                         {type.id === "lojas" && (
                           <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -767,7 +971,7 @@ function CadastroFormContent() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <p className={`font-medium ${!isDisponivel ? "text-gray-400" : isSelected ? "text-[#1f3fbf]" : "text-gray-900"}`}>
+                          <p className={`font-medium ${isDisabled ? "text-gray-400" : isSelected ? "text-[#1f3fbf]" : "text-gray-900"}`}>
                             {type.title}
                           </p>
                           {!isDisponivel ? (
@@ -820,55 +1024,89 @@ function CadastroFormContent() {
               </div>
 
               <div className="space-y-3">
-                {availablePlans.map((plan) => {
-                  const isSelected = selectedPlan === plan.id
-                  const price = isAnnual ? plan.annualPrice : plan.monthlyPrice
-                  return (
+                {planosLoading && (
+                  <p className="py-4 text-center text-sm text-gray-500">
+                    Carregando planos do catálogo oficial...
+                  </p>
+                )}
+
+                {!planosLoading && planosError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 flex items-center justify-between gap-3"
+                  >
+                    <span>{planosError}</span>
                     <button
-                      key={plan.id}
                       type="button"
-                      onClick={() => setSelectedPlan(plan.id)}
-                      className={`flex w-full items-center justify-between rounded-xl border-2 p-4 text-left transition-all ${
-                        isSelected
-                          ? "border-[#1f3fbf] bg-[#1f3fbf]/5"
-                          : "border-gray-200 bg-white hover:border-[#1f3fbf]/50"
-                      }`}
+                      onClick={loadCatalogData}
+                      className="shrink-0 rounded-lg bg-[#1f3fbf] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1a35a3] cursor-pointer"
                     >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className={`font-medium ${isSelected ? "text-[#1f3fbf]" : "text-gray-900"}`}>
-                            {plan.name}
-                          </p>
-                          {plan.recommended && (
-                            <span className="rounded bg-green-500 px-2 py-0.5 text-xs font-medium text-white">
-                              RECOMENDADO
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs text-gray-500">
-                          {plan.features}
-                        </p>
-                      </div>
-                      <div className="text-right font-light">
-                        <p className={`text-lg font-bold ${isSelected ? "text-[#1f3fbf]" : "text-gray-900"}`}>
-                          R${price.toFixed(2).replace(".", ",")}
-                        </p>
-                        <p className="text-xs text-gray-500 font-light">
-                          {isAnnual ? "/ano" : "/mês"}
-                        </p>
-                      </div>
+                      Tentar novamente
                     </button>
-                  )
-                })}
+                  </div>
+                )}
+
+                {!planosLoading &&
+                  !planosError &&
+                  availablePlans.map((plan) => {
+                    const isSelected = selectedPlan === plan.id
+                    const price = isAnnual ? plan.annualPrice : plan.monthlyPrice
+                    return (
+                      <button
+                        key={plan.id}
+                        type="button"
+                        onClick={() => setSelectedPlan(plan.id)}
+                        className={`flex w-full items-center justify-between rounded-xl border-2 p-4 text-left transition-all ${
+                          isSelected
+                            ? "border-[#1f3fbf] bg-[#1f3fbf]/5"
+                            : "border-gray-200 bg-white hover:border-[#1f3fbf]/50"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className={`font-medium ${isSelected ? "text-[#1f3fbf]" : "text-gray-900"}`}>
+                              {plan.name}
+                            </p>
+                            {plan.recommended && (
+                              <span className="rounded bg-green-500 px-2 py-0.5 text-xs font-medium text-white">
+                                RECOMENDADO
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-gray-500">
+                            {plan.featuresSummary}
+                          </p>
+                        </div>
+                        <div className="text-right font-light">
+                          <p className={`text-lg font-bold ${isSelected ? "text-[#1f3fbf]" : "text-gray-900"}`}>
+                            {formatCurrencyBrl(price, false)}
+                          </p>
+                          <p className="text-xs text-gray-500 font-light">
+                            {isAnnual ? "/ano" : "/mês"}
+                          </p>
+                        </div>
+                      </button>
+                    )
+                  })}
               </div>
             </div>
+
+            {submitError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 whitespace-pre-line"
+              >
+                {submitError}
+              </div>
+            )}
 
             {/* Submit Button */}
             <button
               type="submit"
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1f3fbf] py-4 text-base font-semibold text-white transition-colors hover:bg-[#1a35a3]"
+              disabled={isSubmitting || manutencaoGlobal || planosLoading || availablePlans.length === 0}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1f3fbf] py-4 text-base font-semibold text-white transition-colors hover:bg-[#1a35a3] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
-              Finalizar Cadastro
+              {isSubmitting ? "Finalizando Cadastro..." : "Finalizar Cadastro"}
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
               </svg>
