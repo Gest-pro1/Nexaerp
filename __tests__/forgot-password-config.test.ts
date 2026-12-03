@@ -23,10 +23,10 @@ describe('app/login/forgot-password/config - Validações de Recuperação de Se
     expect(isButtonEnabled('invalido')).toBe(false);
   });
 
-  it('handleSubmit deve logar sucesso para email válido', () => {
+  it('handleSubmit deve logar solicitação recebida para email válido', () => {
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     handleSubmit('teste@dominio.com');
-    expect(consoleSpy).toHaveBeenCalledWith('✓ Email enviado com sucesso!');
+    expect(consoleSpy).toHaveBeenCalledWith('✓ Solicitação de recuperação recebida.');
     consoleSpy.mockRestore();
   });
 

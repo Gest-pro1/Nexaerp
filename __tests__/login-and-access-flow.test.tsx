@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import LoginPage from '@/app/login/page';
 import ForgotPasswordPage from '@/app/login/forgot-password/page';
+import SenhaAltPage from '@/app/login/forgot-password/SenhaAlt/page';
 import { ResetPasswordContent } from '@/app/login/reset-password/page';
 import { PrimeiroAcessoContent } from '@/app/login/primeiro-acesso/PrimeiroAcessoContent';
 import { api } from '@/lib/api';
@@ -351,5 +352,22 @@ describe('Unified Login & Access Flow (V2)', () => {
       });
       expect(screen.getByRole('heading', { name: /senha alterada com sucesso/i })).toBeInTheDocument();
     });
+  });
+
+  it('renders neutral OWASP-compliant confirmation copy on SenhaAlt without asserting email delivery', () => {
+    getTestNav().searchParams = new URLSearchParams({
+      name: 'renan.silva@nexaerp.com.br',
+    });
+
+    render(<SenhaAltPage />);
+
+    expect(screen.getByRole('heading', { name: 'Solicitação recebida' })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Se o endereço informado estiver cadastrado, você receberá instruções para redefinir sua senha.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/E-mail enviado com Sucesso!/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Enviamos as instruções/i)).not.toBeInTheDocument();
   });
 });

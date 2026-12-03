@@ -18,5 +18,5 @@ export const handleSubmit = (email) => {
     console.log("Email inválido! Por favor, insira um email válido.");
     return;
   }
-  console.log("✓ Email enviado com sucesso!");
+  console.log("✓ Solicitação de recuperação recebida.");
 };

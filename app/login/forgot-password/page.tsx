@@ -67,12 +67,11 @@ function ForgotPasswordContent() {
 
                 <div className="flex flex-col text-center gap-3">
                   <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-gray-900 tracking-tight">
-                    E-mail enviado com Sucesso!
+                    Solicitação recebida
                   </h2>
 
                   <p className="font-light text-xs sm:text-sm text-gray-600 max-w-sm">
-                    Enviamos as instruções e o link de redefinição para{" "}
-                    {email ? <strong>{email}</strong> : "sua caixa de entrada"}.
+                    Se o endereço informado estiver cadastrado, você receberá instruções para redefinir sua senha.
                   </p>
                 </div>
 
