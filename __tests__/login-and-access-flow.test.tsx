@@ -354,20 +354,37 @@ describe('Unified Login & Access Flow (V2)', () => {
     });
   });
 
-  it('renders neutral OWASP-compliant confirmation copy on SenhaAlt without asserting email delivery', () => {
+  it('renders success confirmation copy with recipient email on SenhaAlt', () => {
     getTestNav().searchParams = new URLSearchParams({
       name: 'renan.silva@nexaerp.com.br',
     });
 
     render(<SenhaAltPage />);
 
-    expect(screen.getByRole('heading', { name: 'Solicitação recebida' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'E-mail enviado com sucesso!' })).toBeInTheDocument();
     expect(
-      screen.getByText(
-        'Se o endereço informado estiver cadastrado, você receberá instruções para redefinir sua senha.',
-      ),
+      screen.getByText(/Enviamos as instruções e o link de redefinição para/i),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/E-mail enviado com Sucesso!/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Enviamos as instruções/i)).not.toBeInTheDocument();
+    expect(screen.getByText('renan.silva@nexaerp.com.br')).toBeInTheDocument();
+  });
+
+  it('displays invalid email alert and stays on form when backend rejects non-existent email', async () => {
+    mockPush.mockClear();
+    const forgotSpy = vi
+      .spyOn(api.auth, 'forgotPassword')
+      .mockRejectedValueOnce(new Error('E-mail inválido.'));
+
+    render(<ForgotPasswordPage />);
+
+    fireEvent.change(screen.getByPlaceholderText(/digite seu e-mail/i), {
+      target: { value: 'naoexiste@nexaerp.com.br' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /enviar instruções/i }));
+
+    await waitFor(() => {
+      expect(forgotSpy).toHaveBeenCalledWith('naoexiste@nexaerp.com.br');
+      expect(screen.getByRole('alert')).toHaveTextContent('E-mail inválido.');
+    });
+    expect(mockPush).not.toHaveBeenCalled();
   });
 });
