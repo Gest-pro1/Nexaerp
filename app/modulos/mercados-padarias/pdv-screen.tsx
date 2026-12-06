@@ -34,6 +34,14 @@ import {
   type PosPaymentMethod,
   type PosProduct,
 } from "@/lib/market-pos";
+import { type InventoryProduct, type ProductPackaging } from "@/lib/market-inventory";
+import {
+  calcDiscountedUnitPrice,
+  calcPackagingRegularPrice,
+  getActivePromotionForProduct,
+  getBestPromotionForPackaging,
+  type Promotion,
+} from "@/lib/market-erp-flow";
 import {
   EMPTY_BOOKLET_CUSTOMERS,
   type BookletCustomer,
@@ -84,6 +92,7 @@ export interface PdvScreenProps {
   initialCatalog?: PosProduct[];
   catalog?: PosProduct[];
   initialCart?: PosCartItem[];
+  promotions?: Promotion[];
   bookletCustomers?: BookletCustomer[];
   storeSettings?: StoreGeneralSettings;
   onRequestOpenCashier?: () => void;
@@ -105,6 +114,7 @@ export default function PdvScreen({
   initialCatalog = [],
   catalog: controlledCatalog,
   initialCart = EMPTY_POS_CART,
+  promotions = [],
   bookletCustomers = EMPTY_BOOKLET_CUSTOMERS,
   storeSettings = DEFAULT_STORE_SETTINGS,
   onRequestOpenCashier,
@@ -115,11 +125,17 @@ export default function PdvScreen({
 
   const [searchAndBarcodeQuery, setSearchAndBarcodeQuery] = useState("");
   const [inputQuantity, setInputQuantity] = useState(1);
+  const [scannerFeedback, setScannerFeedback] = useState<{
+    type: "error" | "success";
+    message: string;
+  } | null>(null);
 
   const [cart, setCart] = useState<PosCartItem[]>(initialCart);
   const [lastScannedItem, setLastScannedItem] = useState<{
     product: PosProduct;
     quantity: number;
+    label?: string;
+    barcode?: string;
   } | null>(null);
 
   const [selectedPayment, setSelectedPayment] =
@@ -158,6 +174,7 @@ export default function PdvScreen({
       (item) =>
         item.name.toLowerCase().includes(q) ||
         item.barcode.toLowerCase().includes(q) ||
+        (item.packagings ?? []).some((pkg) => pkg.barcode.toLowerCase().includes(q)) ||
         (item.code ?? "").toLowerCase().includes(q) ||
         (item.category ?? "").toLowerCase().includes(q),
     );
@@ -247,22 +264,117 @@ export default function PdvScreen({
     );
   }, [bookletCustomers, customerSearchQuery]);
 
-  const handleAddProductToCart = (product: PosProduct, qty = 1) => {
-    const safeQty = Math.max(1, qty);
-    setLastScannedItem({ product, quantity: safeQty });
+  const toInventoryLike = (product: PosProduct): InventoryProduct => ({
+    id: product.id,
+    code: product.code,
+    barcode: product.barcode,
+    description: product.name,
+    category: product.category ?? "Mercearia",
+    unit: (product.unit as InventoryProduct["unit"]) ?? "UN",
+    unitCost: product.unitCost ?? 0,
+    suggestedMargin: 0,
+    salePrice: product.regularUnitPrice ?? product.unitPrice,
+    currentStock: product.stockQuantity,
+    minStock: 0,
+    expirationDate: "",
+    supplierName: "",
+    active: product.active,
+    packagings: product.packagings,
+  });
+
+  const handleAddPackagingToCart = (
+    product: PosProduct,
+    packaging?: ProductPackaging,
+    qtyMultiplier = 1,
+  ) => {
+    setScannerFeedback(null);
+    const safeMultiplier = Math.max(1, qtyMultiplier);
+    const factor = Math.max(1, packaging?.factorToBase ?? 1);
+    const addedUnits = factor * safeMultiplier;
+
+    const regularUnitPrice = product.regularUnitPrice ?? product.unitPrice;
+    if (regularUnitPrice <= 0) {
+      setScannerFeedback({
+        type: "error",
+        message: `Produto "${product.name}" sem preço de venda definido.`,
+      });
+      return;
+    }
+
+    const invProd = toInventoryLike(product);
+    const effectivePkg: ProductPackaging = packaging ?? {
+      id: `${product.id}-base`,
+      label: "Unidade",
+      unitCode: product.unit ?? "UN",
+      barcode: product.barcode,
+      factorToBase: 1,
+      isBase: true,
+    };
+
+    const bestPkgPromo = getBestPromotionForPackaging(invProd, effectivePkg, promotions);
+    const regularPkgPrice = calcPackagingRegularPrice(invProd, effectivePkg);
+    const finalPkgPrice = bestPkgPromo ? bestPkgPromo.finalPrice : regularPkgPrice;
+    const promoName = bestPkgPromo?.promotion.name ?? product.promoLabel;
+
+    const addedRegularTotal = Number((regularUnitPrice * addedUnits).toFixed(2));
+    const addedFinalTotal = Number((finalPkgPrice * safeMultiplier).toFixed(2));
+    const addedDiscount = Math.max(0, Number((addedRegularTotal - addedFinalTotal).toFixed(2)));
+
+    const maxSellable = product.sellableStockQuantity ?? product.stockQuantity;
+    const currentInCart = cart.find((c) => c.product.id === product.id)?.quantity ?? 0;
+    if (maxSellable > 0 && currentInCart + addedUnits > maxSellable) {
+      const remaining = Math.max(0, maxSellable - currentInCart);
+      setScannerFeedback({
+        type: "error",
+        message: `Estoque vendável insuficiente para ${product.name}. Disponível: ${remaining} ${product.unit ?? "UN"}.`,
+      });
+      return;
+    }
+    if (maxSellable <= 0 && product.sellableStockQuantity !== undefined) {
+      setScannerFeedback({
+        type: "error",
+        message: `"${product.name}" não possui lotes válidos/vendáveis disponíveis.`,
+      });
+      return;
+    }
+
+    setLastScannedItem({
+      product,
+      quantity: addedUnits,
+      label: effectivePkg.label,
+      barcode: effectivePkg.barcode,
+    });
     setCart((current) => {
-      const existingIndex = current.findIndex(
-        (item) => item.product.id === product.id,
-      );
+      const existingIndex = current.findIndex((item) => item.product.id === product.id);
       if (existingIndex === -1) {
-        return [...current, { product, quantity: safeQty, discount: 0 }];
+        return [
+          ...current,
+          {
+            product: { ...product, unitPrice: regularUnitPrice },
+            quantity: addedUnits,
+            discount: addedDiscount,
+            promoLabel: promoName,
+            regularUnitPrice,
+          },
+        ];
       }
       return current.map((item, idx) =>
         idx === existingIndex
-          ? { ...item, quantity: item.quantity + safeQty }
+          ? {
+              ...item,
+              quantity: item.quantity + addedUnits,
+              discount: Number((item.discount + addedDiscount).toFixed(2)),
+              promoLabel: promoName ?? item.promoLabel,
+            }
           : item,
       );
     });
+  };
+
+  const handleAddProductToCart = (product: PosProduct, qty = 1) => {
+    const basePkg =
+      product.packagings?.find((p) => p.isBase || p.factorToBase === 1) ?? undefined;
+    handleAddPackagingToCart(product, basePkg, qty);
   };
 
   const handleUndoLastScanned = () => {
@@ -272,11 +384,17 @@ export default function PdvScreen({
 
     setCart((current) =>
       current
-        .map((item) =>
-          item.product.id === targetId
-            ? { ...item, quantity: item.quantity - removeQty }
-            : item,
-        )
+        .map((item) => {
+          if (item.product.id !== targetId) return item;
+          const nextQty = item.quantity - removeQty;
+          if (nextQty <= 0) return { ...item, quantity: 0, discount: 0 };
+          const ratio = nextQty / item.quantity;
+          return {
+            ...item,
+            quantity: nextQty,
+            discount: Number((item.discount * ratio).toFixed(2)),
+          };
+        })
         .filter((item) => item.quantity > 0),
     );
     setLastScannedItem(null);
@@ -285,30 +403,82 @@ export default function PdvScreen({
   const handleBarcodeOrSearchEnter = (rawQuery: string) => {
     const trimmed = rawQuery.trim();
     if (!trimmed) return;
+    setScannerFeedback(null);
 
-    const matchedProduct =
+    for (const product of activeCatalog) {
+      const matchedPkg = product.packagings?.find((p) => p.barcode.trim() === trimmed);
+      if (matchedPkg) {
+        handleAddPackagingToCart(product, matchedPkg, inputQuantity);
+        setSearchAndBarcodeQuery("");
+        setInputQuantity(1);
+        return;
+      }
+      if (product.barcode.trim() === trimmed) {
+        handleAddProductToCart(product, inputQuantity);
+        setSearchAndBarcodeQuery("");
+        setInputQuantity(1);
+        return;
+      }
+    }
+
+    const matchedByCodeOrName =
       activeCatalog.find(
         (product) =>
-          product.barcode === trimmed ||
           product.code === trimmed ||
           product.name.toLowerCase() === trimmed.toLowerCase(),
       ) ?? filteredProducts[0];
 
-    if (!matchedProduct) return;
+    if (!matchedByCodeOrName) {
+      setScannerFeedback({
+        type: "error",
+        message: `Código "${trimmed}" não encontrado ou produto inativo.`,
+      });
+      return;
+    }
 
-    handleAddProductToCart(matchedProduct, inputQuantity);
+    handleAddProductToCart(matchedByCodeOrName, inputQuantity);
     setSearchAndBarcodeQuery("");
     setInputQuantity(1);
   };
 
   const handleUpdateCartQuantity = (productId: string, delta: number) => {
+    setScannerFeedback(null);
     setCart((current) =>
       current
-        .map((item) =>
-          item.product.id === productId
-            ? { ...item, quantity: item.quantity + delta }
-            : item,
-        )
+        .map((item) => {
+          if (item.product.id !== productId) return item;
+          const nextQty = item.quantity + delta;
+          if (nextQty <= 0) return { ...item, quantity: 0, discount: 0 };
+          const maxSellable = item.product.sellableStockQuantity ?? item.product.stockQuantity;
+          if (delta > 0 && maxSellable > 0 && nextQty > maxSellable) {
+            setScannerFeedback({
+              type: "error",
+              message: `Estoque vendável máximo atingido para ${item.product.name} (${maxSellable} ${item.product.unit ?? "UN"}).`,
+            });
+            return item;
+          }
+          const invProd = toInventoryLike(item.product);
+          const unitPromo = getActivePromotionForProduct(invProd, promotions);
+          const unitDisc = unitPromo
+            ? Math.max(
+                0,
+                Number(
+                  (
+                    (item.product.regularUnitPrice ?? item.product.unitPrice) -
+                    calcDiscountedUnitPrice(
+                      item.product.regularUnitPrice ?? item.product.unitPrice,
+                      unitPromo.promotion,
+                    )
+                  ).toFixed(2),
+                ),
+              )
+            : 0;
+          const nextDiscount =
+            delta > 0
+              ? Number((item.discount + unitDisc * delta).toFixed(2))
+              : Number(((item.discount * nextQty) / item.quantity).toFixed(2));
+          return { ...item, quantity: nextQty, discount: nextDiscount };
+        })
         .filter((item) => item.quantity > 0),
     );
   };
@@ -703,38 +873,118 @@ export default function PdvScreen({
           </div>
         </section>
 
-        {/* Product Grid (3 Columns - Identical to Figma) */}
+        {/* Alerta do Leitor / Estoque Vendável */}
+        {scannerFeedback && (
+          <div
+            role="alert"
+            className={`rounded-[10px] border px-4 py-2.5 text-[12px] font-semibold ${
+              scannerFeedback.type === "error"
+                ? "border-rose-200 bg-rose-50 text-rose-700"
+                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            {scannerFeedback.message}
+          </div>
+        )}
+
+        {/* Product Grid (3 Columns - Multi-Embalagens + Promoções + Trava de Estoque) */}
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredProducts.map((product) => (
-            <button
-              key={product.id}
-              type="button"
-              onClick={() => handleAddProductToCart(product, inputQuantity)}
-              className="group flex flex-col justify-between rounded-[10px] border border-slate-200/80 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-[#203f9f] hover:shadow-md"
-            >
-              <div>
-                <span className="inline-block rounded bg-[#f1f5f9] px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                  {product.category ?? "Bebidas"}
-                </span>
+          {filteredProducts.map((product) => {
+            const invProd = toInventoryLike(product);
+            const activePromo = getActivePromotionForProduct(invProd, promotions);
+            const regularPrice = product.regularUnitPrice ?? product.unitPrice;
+            const displayUnitPrice = activePromo ? activePromo.finalPrice : product.unitPrice;
+            const maxSellable = product.sellableStockQuantity ?? product.stockQuantity;
+            const inCartQty = cart.find((c) => c.product.id === product.id)?.quantity ?? 0;
+            const remainingSellable = Math.max(0, maxSellable - inCartQty);
+            const pkgs = product.packagings ?? [];
 
-                <h3 className="mt-1.5 truncate text-[12px] font-bold text-slate-800 group-hover:text-[#203f9f]">
-                  {product.name}
-                </h3>
+            return (
+              <div
+                key={product.id}
+                className="group flex flex-col justify-between rounded-[10px] border border-slate-200/80 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-[#203f9f] hover:shadow-md"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleAddProductToCart(product, inputQuantity)}
+                  className="text-left"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-block rounded bg-[#f1f5f9] px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                      {product.category ?? "Bebidas"}
+                    </span>
+                    {activePromo && (
+                      <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">
+                        {activePromo.promotion.discountType === "PERCENTUAL"
+                          ? `-${activePromo.promotion.discountValue}%`
+                          : `-${formatCurrency(activePromo.promotion.discountValue)}`}
+                      </span>
+                    )}
+                  </div>
 
-                <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
-                  <ViewColumnsIcon className="h-3 w-3 shrink-0" />
-                  <span>{product.barcode}</span>
+                  <h3 className="mt-1.5 truncate text-[12px] font-bold text-slate-800 group-hover:text-[#203f9f]">
+                    {product.name}
+                  </h3>
+
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span className="inline-flex items-center gap-1 font-mono">
+                      <ViewColumnsIcon className="h-3 w-3 shrink-0" />
+                      {product.barcode}
+                    </span>
+                    <span className={remainingSellable <= 0 ? "font-bold text-rose-600" : ""}>
+                      Disp: {remainingSellable} {product.unit ?? "UN"}
+                    </span>
+                  </div>
+                </button>
+
+                <div className="mt-2.5 border-t border-slate-100 pt-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div>
+                      <span className="block text-[9px] text-slate-400">Preço</span>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-[12px] font-bold text-[#203f9f]">
+                          {formatCurrency(displayUnitPrice)}
+                        </span>
+                        {activePromo && displayUnitPrice < regularPrice && (
+                          <span className="text-[10px] text-slate-400 line-through">
+                            {formatCurrency(regularPrice)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {product.expiredStockQuantity ? (
+                      <span className="text-[9px] font-bold text-rose-600">
+                        {product.expiredStockQuantity} venc. bloq.
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {pkgs.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {pkgs.map((pkg) => {
+                        const disabled =
+                          regularPrice <= 0 ||
+                          (product.sellableStockQuantity !== undefined &&
+                            pkg.factorToBase > remainingSellable);
+                        return (
+                          <button
+                            key={pkg.id}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => handleAddPackagingToCart(product, pkg, 1)}
+                            className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-[#203f9f] hover:bg-blue-50 hover:text-[#203f9f] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {pkg.unitCode} {pkg.factorToBase > 1 ? `(×${pkg.factorToBase})` : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
-
-              <div className="mt-2.5 border-t border-slate-100 pt-2">
-                <span className="block text-[9px] text-slate-400">Preço</span>
-                <span className="text-[12px] font-bold text-[#203f9f]">
-                  {formatCurrency(product.unitPrice)}
-                </span>
-              </div>
-            </button>
-          ))}
+            );
+          })}
         </section>
       </div>
 
@@ -835,6 +1085,19 @@ export default function PdvScreen({
 
         {/* Footer Totals & Payment Action */}
         <footer className="border-t border-slate-200 bg-white px-5 py-4">
+          {discountTotalAmount > 0 && (
+            <div className="mb-2 space-y-1 border-b border-slate-100 pb-2 text-[11px]">
+              <div className="flex items-center justify-between text-slate-500">
+                <span>Subtotal</span>
+                <span>{formatCurrency(subtotalAmount)}</span>
+              </div>
+              <div className="flex items-center justify-between font-semibold text-[#008f58]">
+                <span>Desconto (Promoções / Atacado)</span>
+                <span>-{formatCurrency(discountTotalAmount)}</span>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-baseline justify-between">
             <span className="text-[12px] font-bold uppercase tracking-wide text-slate-500">
               TOTAL A PAGAR
@@ -843,6 +1106,12 @@ export default function PdvScreen({
               {formatCurrency(totalAmount)}
             </span>
           </div>
+
+          {totalItems > 0 && (
+            <p className="mt-1 text-[10px] font-medium text-slate-400">
+              Baixa automática FEFO: -{totalItems} unid. base válidas
+            </p>
+          )}
 
           {cart.length === 0 && (
             <div className="mt-4">

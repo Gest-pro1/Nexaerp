@@ -14,12 +14,16 @@ vi.mock("next/image", () => ({
 }));
 
 describe("InventoryScreen & market-inventory helpers", () => {
-  it("opens the Estoque screen from the Mercados e Padarias module sidebar", () => {
+  it("opens Produtos and Estoque screens from the Mercados e Padarias module sidebar", () => {
     render(<MercadosPadariasPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Estoque" }));
-    expect(screen.getByRole("heading", { name: "Gestão de Estoque" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
+    expect(screen.getByRole("heading", { name: "Catálogo de Produtos" })).toBeVisible();
     expect(screen.getByRole("button", { name: /Novo Produto/i })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    expect(screen.getByRole("heading", { name: "Gestão de Estoque" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Entrada por Bip/i })).toBeVisible();
   });
 
   it("generates a valid 13-digit EAN-13 barcode and calculates sale price from cost and margin", () => {
@@ -32,104 +36,67 @@ describe("InventoryScreen & market-inventory helpers", () => {
     render(<InventoryScreen />);
 
     expect(screen.getByRole("heading", { name: "Gestão de Estoque" })).toBeInTheDocument();
-    expect(screen.getByText("Produtos em Estoque")).toBeInTheDocument();
+    expect(screen.getByText("Produtos por Categorias (0)")).toBeInTheDocument();
     expect(screen.getByText("Nenhum produto cadastrado no estoque.")).toBeInTheDocument();
-    expect(screen.getByText("0 de 0 linha(s) selecionadas")).toBeInTheDocument();
   });
 
-  it("registers a new product and supplier, then allows editing and deleting the product", () => {
+  it("performs barcode entry and manual FEFO exit updating stock, cost and movements", () => {
     const onSaveProduct = vi.fn();
-    const onSaveSupplier = vi.fn();
-    const onDeleteProduct = vi.fn();
+    const onMoveStock = vi.fn();
 
     render(
       <InventoryScreen
+        initialProducts={[
+          {
+            id: "prod-1",
+            code: "1001",
+            barcode: "7891000100103",
+            description: "Café Torrado e Moído",
+            category: "Mercearia",
+            unit: "UN",
+            unitCost: 5,
+            suggestedMargin: 35,
+            salePrice: 7.69,
+            currentStock: 20,
+            minStock: 25,
+            expirationDate: "29/01/2027",
+            supplierName: "JDE Brasil",
+            active: true,
+          },
+        ]}
         onSaveProduct={onSaveProduct}
-        onSaveSupplier={onSaveSupplier}
-        onDeleteProduct={onDeleteProduct}
+        onMoveStock={onMoveStock}
       />,
     );
 
-    // Open Cadastrar Produto modal
-    fireEvent.click(screen.getByRole("button", { name: /Novo Produto/i }));
-    const productDialog = screen.getByRole("dialog", { name: "Cadastrar Produto" });
-    expect(productDialog).toBeInTheDocument();
+    expect(screen.getByText("Café Torrado e Moído")).toBeInTheDocument();
+    expect(screen.getByText("Baixo")).toBeInTheDocument();
 
-    // Open Cadastrar Novo Fornecedor from inside the product modal
-    fireEvent.click(within(productDialog).getByRole("button", { name: /Novo/i }));
-    const supplierDialog = screen.getByRole("dialog", { name: "Cadastrar Novo Fornecedor" });
-    expect(supplierDialog).toBeInTheDocument();
-
-    fireEvent.change(within(supplierDialog).getByLabelText(/Nome \/ Razão Social/i), {
-      target: { value: "JDE Jacobs Douwe" },
-    });
-    fireEvent.change(within(supplierDialog).getByLabelText(/Contato/i), {
-      target: { value: "(11) 98451-6521" },
-    });
-    fireEvent.click(within(supplierDialog).getByRole("button", { name: /Salvar Fornecedor/i }));
-
-    expect(onSaveSupplier).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("dialog", { name: "Cadastrar Novo Fornecedor" })).not.toBeInTheDocument();
-
-    // Fill in product details
-    fireEvent.change(within(productDialog).getByLabelText(/Descrição/i), {
-      target: { value: "Café Torrado e Moído" },
-    });
-    fireEvent.change(within(productDialog).getByLabelText(/Custo Unitário/i), {
-      target: { value: "5" },
-    });
-    expect(within(productDialog).getByLabelText(/Preço de Venda/i)).toHaveValue(6.75);
-
-    fireEvent.change(within(productDialog).getByLabelText(/Estoque Atual/i), {
-      target: { value: "20" },
-    });
-    fireEvent.change(within(productDialog).getByLabelText(/Estoque Mínimo/i), {
-      target: { value: "25" },
-    });
-    fireEvent.change(within(productDialog).getByLabelText(/Data de Validade/i), {
-      target: { value: "29/01/2027" },
+    // Abrir Entrada por Bip
+    fireEvent.click(screen.getByRole("button", { name: /Entrada por Bip/i }));
+    const bipDialog = screen.getByRole("dialog", {
+      name: /Entrada de Estoque por Bip/i,
     });
 
-    fireEvent.click(within(productDialog).getByRole("button", { name: /Salvar no Estoque/i }));
+    fireEvent.change(within(bipDialog).getByLabelText(/Leitor de Código de Barras/i), {
+      target: { value: "7891000100103" },
+    });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+    fireEvent.click(within(bipDialog).getByRole("button", { name: /Confirmar Entrada/i }));
 
     expect(onSaveProduct).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Café Torrado e Moído")).toBeInTheDocument();
-    expect(screen.getByText("JDE Jacobs Douwe")).toBeInTheDocument();
-    expect(screen.getByText("Baixo")).toBeInTheDocument();
-    expect(screen.getByText("0 de 1 linha(s) selecionadas")).toBeInTheDocument();
+    expect(screen.getByText("21 UN")).toBeInTheDocument();
 
-    // Open Editar Fornecedor from the table row
-    fireEvent.click(screen.getByRole("button", { name: "Editar fornecedor JDE Jacobs Douwe" }));
-    const editSupplierDialog = screen.getByRole("dialog", { name: "Editar Fornecedor" });
-    fireEvent.change(within(editSupplierDialog).getByLabelText(/Nome \/ Razão Social/i), {
-      target: { value: "JDE Brasil" },
-    });
-    fireEvent.click(within(editSupplierDialog).getByRole("button", { name: /Salvar Alterações/i }));
-    expect(screen.getByText("JDE Brasil")).toBeInTheDocument();
-
-    // Open Editar Produto from the table row
-    fireEvent.click(screen.getByRole("button", { name: "Editar produto Café Torrado e Moído" }));
-    const editProductDialog = screen.getByRole("dialog", { name: "Editar Produto" });
-    fireEvent.change(within(editProductDialog).getByLabelText(/Descrição/i), {
-      target: { value: "Café Torrado e Moído Pilão 500g" },
-    });
-    fireEvent.click(within(editProductDialog).getByRole("button", { name: /Salvar no Estoque/i }));
-    expect(screen.getByText("Café Torrado e Moído Pilão 500g")).toBeInTheDocument();
-
-    // Open Excluir Produto modal and confirm deletion
+    // Realizar Saída / Baixa Manual
     fireEvent.click(
-      screen.getByRole("button", { name: "Excluir produto Café Torrado e Moído Pilão 500g" }),
+      screen.getByRole("button", { name: /Registrar saída ou perda Café Torrado e Moído/i }),
     );
-    const deleteDialog = screen.getByRole("dialog", { name: "Excluir Produto" });
-    expect(
-      within(deleteDialog).getByText(
-        "Atenção: Todos os dados desse produto serão perdidos. Confirmar exclusão?",
-      ),
-    ).toBeInTheDocument();
-    fireEvent.click(within(deleteDialog).getByRole("button", { name: "Confirmar" }));
-
-    expect(onDeleteProduct).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Nenhum produto cadastrado no estoque.")).toBeInTheDocument();
+    const adjDialog = screen.getByRole("dialog", { name: "Baixa ou Ajuste de Estoque" });
+    fireEvent.change(within(adjDialog).getByLabelText(/Motivo/i), {
+      target: { value: "Avaria na gôndola" },
+    });
+    fireEvent.click(within(adjDialog).getByRole("button", { name: "Confirmar Movimentação" }));
+    expect(onMoveStock).toHaveBeenCalledTimes(1);
   });
 
   it("computes expiration statuses and inventory metrics accurately", () => {

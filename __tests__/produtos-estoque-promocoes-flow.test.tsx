@@ -1,0 +1,226 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import MercadosPadariasPage from "@/app/modulos/mercados-padarias/page";
+import {
+  calcEffectiveUnitCost,
+  calcNetProfitAndMargin,
+  calcSalePriceMarkupDivisor,
+  calcWeightedAverageCost,
+  computeStockAlerts,
+  deductBatchesFEFO,
+  encodeEan13Modules,
+  getBaseUnitCost,
+  getBestPromotionForPackaging,
+  getProductSellableStock,
+  INITIAL_ERP_BATCHES,
+  INITIAL_ERP_PRODUCTS,
+  sortBatchesFEFO,
+  type Promotion,
+  type StockBatch,
+} from "@/lib/market-erp-flow";
+
+vi.mock("next/image", () => ({
+  default: (props: Record<string, unknown>) => <img {...props} alt={String(props.alt ?? "")} />,
+}));
+
+describe("Motor Matemático e Regras FEFO — Produtos, Estoque e Promoções", () => {
+  it("calcula Custo Base UN vs PACK, Custo Efetivo com Frete, Markup Divisor e Custo Médio Ponderado", () => {
+    const unitFromPack = getBaseUnitCost(48.0, "PACK", 24);
+    expect(unitFromPack).toBe(2.0);
+
+    const effCost = calcEffectiveUnitCost(unitFromPack, 10); // +10% frete = 2.20
+    expect(effCost).toBe(2.2);
+
+    // Impostos 5% + Taxa cartão 2% + Lucro líquido 23% = 30% -> divisor 0.70 -> 2.20 / 0.70 = 3.14
+    const salePrice = calcSalePriceMarkupDivisor(effCost, 5, 2, 23);
+    expect(salePrice).toBe(3.14);
+
+    // Guarda >= 100%
+    expect(calcSalePriceMarkupDivisor(effCost, 40, 30, 30)).toBe(0);
+
+    // Edição reversa de margem a partir do preço
+    const rev = calcNetProfitAndMargin(3.14, 2.2, 5, 2);
+    expect(rev.netProfit).toBeGreaterThan(0);
+
+    // Custo médio ponderado: (240 * 1.50 + 24 * 2.20) / 264 = 1.56
+    expect(calcWeightedAverageCost(240, 1.5, 24, 2.2)).toBe(1.56);
+  });
+
+  it("ordena lotes por FEFO (com validade antes de sem validade) e bloqueia lotes vencidos no PDV", () => {
+    const refDate = new Date(2026, 11, 5); // 05/12/2026
+    const sampleBatches: StockBatch[] = [
+      {
+        id: "b-undated",
+        productId: "p-leite",
+        batchCode: "AJ-101",
+        expiryDate: "",
+        quantityBase: 4,
+        unitCost: 3.85,
+        supplier: "Ajuste",
+        receivedAt: "2026-12-01T10:00:00",
+      },
+      {
+        id: "b-future",
+        productId: "p-leite",
+        batchCode: "L-FUT",
+        expiryDate: "2026-12-14",
+        quantityBase: 16,
+        unitCost: 3.86,
+        supplier: "Vale Verde",
+        receivedAt: "2026-11-10T10:00:00",
+      },
+      {
+        id: "b-expired",
+        productId: "p-leite",
+        batchCode: "L-EXP",
+        expiryDate: "2026-11-15",
+        quantityBase: 4,
+        unitCost: 3.8,
+        supplier: "Vale Verde",
+        receivedAt: "2026-10-15T10:00:00",
+      },
+    ];
+
+    const sorted = sortBatchesFEFO(sampleBatches);
+    expect(sorted.map((b) => b.batchCode)).toEqual(["L-EXP", "L-FUT", "AJ-101"]);
+
+    // Estoque vendável exclui lote vencido
+    expect(getProductSellableStock("p-leite", sampleBatches, refDate)).toBe(20);
+
+    // No PDV (excludeExpired: true), venda de 6 UN consome L-FUT e deixa L-EXP intacto
+    const pdvDeduction = deductBatchesFEFO(sampleBatches, "p-leite", 6, {
+      excludeExpired: true,
+      referenceDate: refDate,
+    });
+    expect(pdvDeduction.deducted).toBe(6);
+    expect(pdvDeduction.touchedBatchCodes).toEqual(["L-FUT"]);
+    expect(pdvDeduction.batches.find((b) => b.batchCode === "L-EXP")?.quantityBase).toBe(4);
+    expect(pdvDeduction.batches.find((b) => b.batchCode === "L-FUT")?.quantityBase).toBe(10);
+
+    // Na baixa manual (excludeExpired: false), consome L-EXP primeiro para descarte
+    const manualWriteOff = deductBatchesFEFO(sampleBatches, "p-leite", 4, {
+      excludeExpired: false,
+      referenceDate: refDate,
+    });
+    expect(manualWriteOff.touchedBatchCodes).toEqual(["L-EXP"]);
+    expect(manualWriteOff.batches.find((b) => b.batchCode === "L-EXP")?.quantityBase).toBe(0);
+  });
+
+  it("resolve conflito de promoções aplicando o menor preço e gera 95 módulos GS1 EAN-13", () => {
+    const detergente = INITIAL_ERP_PRODUCTS.find((p) => p.id === "prod-6")!;
+    const cxPkg = detergente.packagings!.find((pkg) => pkg.unitCode === "CX")!;
+    const promos: Promotion[] = [
+      {
+        id: "p1",
+        name: "Semana da Limpeza",
+        targetType: "CATEGORIA",
+        targetId: "Limpeza",
+        discountType: "PERCENTUAL",
+        discountValue: 15,
+        active: true,
+        createdAt: "2026-12-01",
+      },
+      {
+        id: "p2",
+        name: "Queima Fixa",
+        targetType: "PRODUTO",
+        targetId: "prod-6",
+        discountType: "VALOR_FIXO",
+        discountValue: 0.6,
+        active: true,
+        createdAt: "2026-12-02",
+      },
+    ];
+
+    // Caixa R$ 57,60: -15% = 48,96 vs -(24 * 0,60 = 14,40) = 43,20 -> Queima Fixa vence
+    const best = getBestPromotionForPackaging(detergente, cxPkg, promos, new Date(2026, 11, 5));
+    expect(best?.promotion.name).toBe("Queima Fixa");
+    expect(best?.finalPrice).toBe(43.2);
+
+    // Codificação GS1 EAN-13 com 95 módulos e guardas 101 / 01010 / 101
+    const bits = encodeEan13Modules("7896098900208");
+    expect(bits).toHaveLength(95);
+    expect(bits.startsWith("101")).toBe(true);
+    expect(bits.slice(45, 50)).toBe("01010");
+    expect(bits.endsWith("101")).toBe(true);
+
+    // Alerta ignora lotes órfãos de produtos removidos
+    const filteredProducts = INITIAL_ERP_PRODUCTS.filter((p) => p.id !== "prod-2");
+    const alerts = computeStockAlerts(filteredProducts, INITIAL_ERP_BATCHES, new Date(2026, 11, 5));
+    expect(alerts.expiredBatches).toHaveLength(0);
+  });
+});
+
+describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("executa o fluxo completo: cadastra embalagem/produto, dá entrada por bip contínua, cria promoção e vende caixa no PDV gerando saída auditável", () => {
+    render(<MercadosPadariasPage />);
+
+    // 1. Vai para Produtos e abre Novo Produto
+    fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
+    expect(screen.getByRole("heading", { name: "Catálogo de Produtos" })).toBeInTheDocument();
+
+    // 2. Vai para Estoque e realiza Entrada por Bip contínua na Água (EAN 333333 -> 2x CX = +48 UN)
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Entrada por Bip/i }));
+
+    const bipDialog = screen.getByRole("dialog", { name: /Entrada de Estoque por Bip/i });
+    const eanInput = within(bipDialog).getByLabelText(/Leitor de Código de Barras/i);
+
+    fireEvent.change(eanInput, { target: { value: "333333" } });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+    fireEvent.change(eanInput, { target: { value: "333333" } });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+
+    expect(within(bipDialog).getByText("+48 UN no estoque")).toBeInTheDocument();
+
+    // Testar EAN desconhecido abre oferta para vincular ou cadastrar
+    fireEvent.change(eanInput, { target: { value: "7899999999999" } });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+    expect(within(bipDialog).getByText(/7899999999999/)).toBeInTheDocument();
+
+    fireEvent.click(within(bipDialog).getByRole("button", { name: /Confirmar Entrada/i }));
+
+    // 3. Vai para Promoções e cria campanha fixa em Detergente
+    fireEvent.click(screen.getByRole("button", { name: /^Promoções/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Nova Promoção/i }));
+    const promoDialog = screen.getByRole("dialog", { name: "Nova Promoção" });
+    fireEvent.change(within(promoDialog).getByLabelText(/Nome da Campanha/i), {
+      target: { value: "Super Oferta Detergente" },
+    });
+    fireEvent.change(within(promoDialog).getByLabelText(/^Produto \*/i), {
+      target: { value: "prod-6" },
+    });
+    fireEvent.change(within(promoDialog).getByLabelText(/Tipo de Desconto/i), {
+      target: { value: "VALOR_FIXO" },
+    });
+    fireEvent.change(within(promoDialog).getByLabelText(/Valor do Desconto/i), {
+      target: { value: "0.60" },
+    });
+    fireEvent.click(within(promoDialog).getByRole("button", { name: "Criar Promoção" }));
+    expect(screen.getByText("Super Oferta Detergente")).toBeInTheDocument();
+
+    // 4. Vai ao PDV, bipa Caixa de Detergente (17896098900205 -> 24 UN por R$ 43,20), finaliza no Pix
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
+    fireEvent.change(pdvInput, { target: { value: "17896098900205" } });
+    fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
+
+    expect(screen.getByText("24 Itens")).toBeInTheDocument();
+    expect(screen.getAllByText("R$ 43,20").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Finalizar Venda \(F5\)/i }));
+    const payDialog = screen.getByRole("dialog", { name: "Pagamento da Venda" });
+    fireEvent.click(within(payDialog).getByRole("button", { name: /Pix\s*F7/i }));
+    fireEvent.click(within(payDialog).getByRole("button", { name: /Concluir Venda/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Fechar/i }));
+
+    // 5. Confirma em Estoque -> Movimentações que a venda PDV registrou uma Saída auditável
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Movimentações \(/i }));
+    expect(screen.getByText(/Venda PDV #VD-/i)).toBeInTheDocument();
+  });
+});

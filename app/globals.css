@@ -155,3 +155,24 @@ header.bg-cestpro::after {
     @apply font-sans;
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #print-labels-sheet,
+  #print-labels-sheet * {
+    visibility: visible !important;
+  }
+  #print-labels-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6mm !important;
+    padding: 12mm !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}

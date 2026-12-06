@@ -2,6 +2,16 @@ export type InventoryUnit = "UN" | "KG" | "PCT" | "CX" | "L" | "FD";
 
 export type StockMovementType = "entry" | "exit" | "adjustment";
 
+export interface ProductPackaging {
+  id: string;
+  label: string;
+  unitCode: string;
+  barcode: string;
+  factorToBase: number;
+  salePriceOverride?: number;
+  isBase: boolean;
+}
+
 export interface InventorySupplier {
   id: string;
   name: string;
@@ -35,6 +45,10 @@ export interface InventoryProduct {
   supplierId?: string;
   supplierName: string;
   active?: boolean;
+  packagings?: ProductPackaging[];
+  freightChargesPct?: number;
+  taxPct?: number;
+  cardFeePct?: number;
 }
 
 export interface StockMovementRecord {

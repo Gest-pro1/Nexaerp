@@ -13,8 +13,10 @@ import {
   DocumentTextIcon,
   LockClosedIcon,
   MagnifyingGlassIcon,
+  ShoppingBagIcon,
   ShoppingCartIcon,
   Squares2X2Icon,
+  TagIcon,
   TruckIcon,
   UserIcon,
   WalletIcon,
@@ -31,7 +33,34 @@ import {
 import {
   type InventoryProduct,
   type InventorySupplier,
+  type ProductPackaging,
 } from "@/lib/market-inventory";
+import {
+  calcWeightedAverageCost,
+  clearPersistedErpState,
+  computeStockAlerts,
+  deductBatchesFEFO,
+  ensureProductPackagings,
+  formatIsoDateToBr,
+  generateBatchCode,
+  getActivePromotionForProduct,
+  getProductExpiredStock,
+  getProductSellableStock,
+  getProductTotalStock,
+  INITIAL_ERP_BATCHES,
+  INITIAL_ERP_MOVEMENTS,
+  INITIAL_ERP_PRODUCTS,
+  INITIAL_ERP_PROMOTIONS,
+  INITIAL_ERP_SUPPLIERS,
+  isPromotionCurrentlyValid,
+  loadPersistedErpState,
+  savePersistedErpState,
+  syncProductsFromBatches,
+  toIsoDate,
+  type ErpStockMovement,
+  type Promotion,
+  type StockBatch,
+} from "@/lib/market-erp-flow";
 import {
   type BookletCustomer,
   type BookletPaymentMethod,
@@ -55,6 +84,13 @@ import CashierScreen, {
   type ShiftSalesSummary,
 } from "./cashier-screen";
 import InventoryScreen from "./inventory-screen";
+import ProductsScreen from "./products-screen";
+import PromotionsScreen from "./promotions-screen";
+import { PackagingModal, ProductFormModal } from "./product-modals";
+import type {
+  BarcodeEntryConfirmItem,
+  StockAdjustConfirmPayload,
+} from "./inventory-modals";
 import SuppliersScreen from "./suppliers-screen";
 import BookletScreen from "./booklet-screen";
 import SettingsScreen from "./settings-screen";
@@ -63,7 +99,9 @@ type OperationMenuId =
   | "inicio"
   | "pdv"
   | "caixa"
+  | "produtos"
   | "estoque"
+  | "promocoes"
   | "fornecedores"
   | "caderneta"
   | "configuracoes";
@@ -83,7 +121,9 @@ const OPERATION_MENU: {
   { id: "inicio", label: "Início", icon: Squares2X2Icon },
   { id: "pdv", label: "PDV", icon: ShoppingCartIcon },
   { id: "caixa", label: "Caixa", icon: WalletIcon },
+  { id: "produtos", label: "Produtos", icon: ShoppingBagIcon },
   { id: "estoque", label: "Estoque", icon: CubeIcon },
+  { id: "promocoes", label: "Promoções", icon: TagIcon },
   { id: "fornecedores", label: "Fornecedores", icon: TruckIcon },
   { id: "caderneta", label: "Caderneta", icon: BookOpenIcon },
 ];
@@ -710,14 +750,21 @@ export interface MercadosPadariasPageProps {
 
 export default function MercadosPadariasPage({
   initialData = FIGMA_DEFAULT_DASHBOARD,
-  initialProducts = FIGMA_DEFAULT_PRODUCTS,
-  initialSuppliers = FIGMA_DEFAULT_SUPPLIERS,
+  initialProducts,
+  initialSuppliers = INITIAL_ERP_SUPPLIERS.length ? INITIAL_ERP_SUPPLIERS : FIGMA_DEFAULT_SUPPLIERS,
   initialCustomers = FIGMA_DEFAULT_CUSTOMERS,
 }: MercadosPadariasPageProps) {
   const [selectedPeriod, setSelectedPeriod] =
     useState<DashboardPeriod>("all");
   const [activeMenu, setActiveMenu] = useState<OperationMenuId>("inicio");
   const [globalSearchQuery, setGlobalSearchQuery] = useState("");
+  const [productsFilterFromHeader, setProductsFilterFromHeader] = useState("");
+  const [openBarcodeEntryOnStock, setOpenBarcodeEntryOnStock] = useState(false);
+
+  // Header Popovers & Reset Confirmation
+  const [isNotifPopoverOpen, setIsNotifPopoverOpen] = useState(false);
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 
   // Store & Operator Settings State
   const [storeSettings, setStoreSettings] = useState<StoreGeneralSettings>(
@@ -740,8 +787,43 @@ export default function MercadosPadariasPage({
   );
   const switchDialogTitleId = useId();
 
-  // Shared Frontend State across tabs
-  const [products, setProducts] = useState<InventoryProduct[]>(initialProducts);
+  // Shared Frontend State across Produtos -> Estoque (FEFO) -> Promoções -> PDV
+  const [products, setProducts] = useState<InventoryProduct[]>(() =>
+    (initialProducts ?? INITIAL_ERP_PRODUCTS).map((p) => ({
+      ...p,
+      packagings: ensureProductPackagings(p),
+    })),
+  );
+  const [batches, setBatches] = useState<StockBatch[]>(() => {
+    if (initialProducts) {
+      return initialProducts
+        .filter((p) => p.currentStock > 0)
+        .map((p, idx) => ({
+          id: `bat-init-${idx + 1}`,
+          productId: p.id,
+          batchCode: `L-${p.code || idx + 1}`,
+          expiryDate: toIsoDate(p.expirationDate),
+          quantityBase: p.currentStock,
+          unitCost: p.unitCost,
+          salePriceAtEntry: p.salePrice,
+          supplier: p.supplierName || "Fornecedor Padrão",
+          receivedAt: new Date().toISOString(),
+        }));
+    }
+    return INITIAL_ERP_BATCHES;
+  });
+  const [movements, setMovements] = useState<ErpStockMovement[]>(() =>
+    initialProducts ? [] : INITIAL_ERP_MOVEMENTS,
+  );
+  const [promotions, setPromotions] = useState<Promotion[]>(() =>
+    initialProducts ? [] : INITIAL_ERP_PROMOTIONS,
+  );
+  const [hasHydratedStorage, setHasHydratedStorage] = useState(false);
+
+  // Modais rápidos disparados por EAN desconhecido na Entrada por Bip
+  const [quickLinkBarcode, setQuickLinkBarcode] = useState<string | null>(null);
+  const [quickCreateProductBarcode, setQuickCreateProductBarcode] = useState<string | null>(null);
+
   const [suppliers, setSuppliers] =
     useState<InventorySupplier[]>(initialSuppliers);
   const [customers, setCustomers] =
@@ -763,6 +845,26 @@ export default function MercadosPadariasPage({
     initialData.bestSellingProducts,
   );
 
+  // Hidratação segura via localStorage apenas no cliente (quando não há props customizadas)
+  useEffect(() => {
+    if (!initialProducts) {
+      const persisted = loadPersistedErpState();
+      if (persisted) {
+        setProducts(syncProductsFromBatches(persisted.products, persisted.batches));
+        setBatches(persisted.batches);
+        setMovements(persisted.movements);
+        setPromotions(persisted.promotions);
+      }
+    }
+    setHasHydratedStorage(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hasHydratedStorage || initialProducts) return;
+    savePersistedErpState({ products, batches, movements, promotions });
+  }, [batches, hasHydratedStorage, initialProducts, movements, products, promotions]);
+
   useEffect(() => {
     if (!isSwitchOperatorOpen) return;
 
@@ -778,21 +880,59 @@ export default function MercadosPadariasPage({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isSwitchOperatorOpen]);
 
+  const stockAlerts = useMemo(
+    () => computeStockAlerts(products, batches),
+    [batches, products],
+  );
+
+  const activePromotionsCount = useMemo(
+    () => promotions.filter((p) => isPromotionCurrentlyValid(p)).length,
+    [promotions],
+  );
+
+  const globalSearchMatches = useMemo(() => {
+    const q = globalSearchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return products
+      .filter((p) => {
+        const pkgs = ensureProductPackagings(p);
+        return (
+          p.description.toLowerCase().includes(q) ||
+          (p.code ?? "").toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          pkgs.some((pkg) => pkg.barcode.toLowerCase().includes(q))
+        );
+      })
+      .slice(0, 6);
+  }, [globalSearchQuery, products]);
+
   const posCatalog = useMemo<PosProduct[]>(
     () =>
-      products.map((p) => ({
-        id: p.id,
-        code: p.code,
-        barcode: p.barcode,
-        name: p.description,
-        category: p.category,
-        unit: p.unit,
-        unitCost: p.unitCost,
-        unitPrice: p.salePrice,
-        stockQuantity: p.currentStock,
-        active: p.active !== false,
-      })),
-    [products],
+      products.map((p) => {
+        const sellableStock = getProductSellableStock(p.id, batches);
+        const expiredStock = getProductExpiredStock(p.id, batches);
+        const totalStock = getProductTotalStock(p.id, batches);
+        const activePromo = getActivePromotionForProduct(p, promotions);
+
+        return {
+          id: p.id,
+          code: p.code,
+          barcode: p.barcode,
+          name: p.description,
+          category: p.category,
+          unit: p.unit,
+          unitCost: p.unitCost,
+          unitPrice: p.salePrice,
+          regularUnitPrice: p.salePrice,
+          promoLabel: activePromo?.promotion.name,
+          stockQuantity: totalStock,
+          sellableStockQuantity: sellableStock,
+          expiredStockQuantity: expiredStock,
+          packagings: ensureProductPackagings(p),
+          active: p.active !== false,
+        };
+      }),
+    [batches, products, promotions],
   );
 
   const dashboardData = useMemo<MarketDashboardData>(() => {
@@ -904,12 +1044,267 @@ export default function MercadosPadariasPage({
     setProducts((curr) =>
       isEdit
         ? curr.map((item) => (item.id === product.id ? product : item))
-        : [product, ...curr],
+        : [
+            { ...product, packagings: ensureProductPackagings(product) },
+            ...curr,
+          ],
     );
   };
 
   const handleDeleteProduct = (productId: string) => {
     setProducts((curr) => curr.filter((item) => item.id !== productId));
+    // Remove lotes órfãos ao excluir o produto
+    setBatches((curr) => curr.filter((b) => b.productId !== productId));
+  };
+
+  const handleAddPackaging = (productId: string, packaging: ProductPackaging) => {
+    setProducts((curr) =>
+      curr.map((p) => {
+        if (p.id !== productId) return p;
+        const currentPkgs = ensureProductPackagings(p);
+        return { ...p, packagings: [...currentPkgs, packaging] };
+      }),
+    );
+  };
+
+  const handleRemovePackaging = (productId: string, packagingId: string) => {
+    setProducts((curr) =>
+      curr.map((p) => {
+        if (p.id !== productId) return p;
+        const nextPkgs = ensureProductPackagings(p).filter(
+          (pkg) => pkg.id !== packagingId || pkg.isBase,
+        );
+        return { ...p, packagings: nextPkgs };
+      }),
+    );
+  };
+
+  const handleConfirmBarcodeEntries = (items: BarcodeEntryConfirmItem[]) => {
+    if (items.length === 0) return;
+    let nextBatches = [...batches];
+    const newMovs: ErpStockMovement[] = [];
+    let nextProducts = [...products];
+
+    for (const item of items) {
+      const target = nextProducts.find((p) => p.id === item.productId);
+      if (!target) continue;
+
+      const existingStock = getProductTotalStock(target.id, nextBatches);
+      const currentCostRef = target.unitCost || item.unitCost;
+      const weightedCost = calcWeightedAverageCost(
+        existingStock,
+        currentCostRef,
+        item.baseQuantity,
+        item.unitCost,
+      );
+
+      const nowIso = new Date().toISOString();
+      const newBatch: StockBatch = {
+        id: `bat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        productId: target.id,
+        batchCode: item.batchCode,
+        expiryDate: item.expiryDate,
+        quantityBase: item.baseQuantity,
+        unitCost: item.unitCost,
+        salePriceAtEntry: item.salePriceUnit,
+        supplier: item.supplier,
+        entryBarcode: item.packaging.barcode,
+        entryPackagingLabel: item.packaging.label,
+        receivedAt: nowIso,
+      };
+      nextBatches = [...nextBatches, newBatch];
+
+      newMovs.push({
+        id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        productId: target.id,
+        productName: target.description,
+        type: "ENTRADA",
+        packagingLabel: item.packaging.label,
+        unitCode: item.packaging.unitCode,
+        factorToBase: item.packaging.factorToBase,
+        rawQuantity: item.rawQuantity,
+        baseQuantityDelta: item.baseQuantity,
+        baseUnit: target.unit,
+        unitCost: item.unitCost,
+        salePriceAtEntry: item.salePriceUnit,
+        totalCost: Number((item.baseQuantity * item.unitCost).toFixed(2)),
+        supplier: item.supplier,
+        batchCode: item.batchCode,
+        reason: item.note,
+        operator: currentOperator.name,
+        createdAt: nowIso,
+      });
+
+      const nextPackagings = ensureProductPackagings(target).map((pkg) => {
+        if (!item.updatePackagingPrices || pkg.isBase || pkg.factorToBase <= 1) {
+          return pkg;
+        }
+        return {
+          ...pkg,
+          salePriceOverride: Number((item.salePriceUnit * pkg.factorToBase).toFixed(2)),
+        };
+      });
+
+      nextProducts = nextProducts.map((p) =>
+        p.id === target.id
+          ? {
+              ...p,
+              unitCost: weightedCost,
+              salePrice: item.salePriceUnit,
+              suggestedMargin: item.netMarginPct,
+              freightChargesPct: item.freightChargesPct,
+              taxPct: item.taxPct,
+              cardFeePct: item.cardFeePct,
+              supplierName: item.supplier,
+              packagings: nextPackagings,
+            }
+          : p,
+      );
+    }
+
+    setBatches(nextBatches);
+    setMovements((curr) => [...newMovs, ...curr]);
+    setProducts(syncProductsFromBatches(nextProducts, nextBatches));
+  };
+
+  const handleConfirmStockAdjust = (payload: StockAdjustConfirmPayload) => {
+    const target = products.find((p) => p.id === payload.productId);
+    if (!target) return;
+
+    const nowIso = new Date().toISOString();
+    const currentTotal = getProductTotalStock(target.id, batches);
+    let nextBatches = [...batches];
+    let movEntry: ErpStockMovement | null = null;
+
+    if (payload.mode === "SAIDA") {
+      const result = deductBatchesFEFO(nextBatches, target.id, payload.quantity, {
+        excludeExpired: false,
+      });
+      nextBatches = result.batches;
+      if (result.deducted > 0) {
+        movEntry = {
+          id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: target.id,
+          productName: target.description,
+          type: "SAIDA",
+          packagingLabel: "Unidade Base",
+          unitCode: target.unit,
+          factorToBase: 1,
+          rawQuantity: result.deducted,
+          baseQuantityDelta: -result.deducted,
+          baseUnit: target.unit,
+          unitCost: target.unitCost,
+          totalCost: Number((result.deducted * target.unitCost).toFixed(2)),
+          supplier: target.supplierName || "Estoque Interno",
+          batchCode: result.touchedBatchCodes.join(", "),
+          reason: payload.reason,
+          operator: currentOperator.name,
+          createdAt: nowIso,
+        };
+      }
+    } else {
+      const delta = payload.quantity - currentTotal;
+      if (delta === 0) return;
+
+      if (delta < 0) {
+        const result = deductBatchesFEFO(nextBatches, target.id, Math.abs(delta), {
+          excludeExpired: false,
+        });
+        nextBatches = result.batches;
+        movEntry = {
+          id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: target.id,
+          productName: target.description,
+          type: "AJUSTE",
+          packagingLabel: "Unidade Base",
+          unitCode: target.unit,
+          factorToBase: 1,
+          rawQuantity: result.deducted,
+          baseQuantityDelta: -result.deducted,
+          baseUnit: target.unit,
+          unitCost: target.unitCost,
+          totalCost: Number((result.deducted * target.unitCost).toFixed(2)),
+          supplier: "Ajuste de Inventário",
+          batchCode: result.touchedBatchCodes.join(", "),
+          reason: payload.reason,
+          operator: currentOperator.name,
+          createdAt: nowIso,
+        };
+      } else {
+        const adjBatchCode = generateBatchCode("AJ");
+        nextBatches = [
+          ...nextBatches,
+          {
+            id: `bat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            productId: target.id,
+            batchCode: adjBatchCode,
+            expiryDate: "",
+            quantityBase: delta,
+            unitCost: target.unitCost,
+            salePriceAtEntry: target.salePrice,
+            supplier: "Ajuste de Inventário",
+            receivedAt: nowIso,
+          },
+        ];
+        movEntry = {
+          id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: target.id,
+          productName: target.description,
+          type: "AJUSTE",
+          packagingLabel: "Unidade Base",
+          unitCode: target.unit,
+          factorToBase: 1,
+          rawQuantity: delta,
+          baseQuantityDelta: delta,
+          baseUnit: target.unit,
+          unitCost: target.unitCost,
+          totalCost: Number((delta * target.unitCost).toFixed(2)),
+          supplier: "Ajuste de Inventário",
+          batchCode: adjBatchCode,
+          reason: payload.reason,
+          operator: currentOperator.name,
+          createdAt: nowIso,
+        };
+      }
+    }
+
+    setBatches(nextBatches);
+    if (movEntry) {
+      setMovements((curr) => [movEntry!, ...curr]);
+    }
+    setProducts((curr) => syncProductsFromBatches(curr, nextBatches));
+  };
+
+  const handleSavePromotion = (promo: Promotion, isEdit: boolean) => {
+    setPromotions((curr) =>
+      isEdit ? curr.map((p) => (p.id === promo.id ? promo : p)) : [promo, ...curr],
+    );
+  };
+
+  const handleTogglePromotion = (promotionId: string) => {
+    setPromotions((curr) =>
+      curr.map((p) => (p.id === promotionId ? { ...p, active: !p.active } : p)),
+    );
+  };
+
+  const handleDeletePromotion = (promotionId: string) => {
+    setPromotions((curr) => curr.filter((p) => p.id !== promotionId));
+  };
+
+  const handleConfirmResetDemo = () => {
+    clearPersistedErpState();
+    setProducts(
+      INITIAL_ERP_PRODUCTS.map((p) => ({
+        ...p,
+        packagings: ensureProductPackagings(p),
+      })),
+    );
+    setBatches(INITIAL_ERP_BATCHES);
+    setMovements(INITIAL_ERP_MOVEMENTS);
+    setPromotions(INITIAL_ERP_PROMOTIONS);
+    setSuppliers(INITIAL_ERP_SUPPLIERS);
+    setIsResetConfirmOpen(false);
+    setIsUserMenuOpen(false);
   };
 
   const handleSaveSupplier = (supplier: InventorySupplier, isEdit: boolean) => {
@@ -982,16 +1377,49 @@ export default function MercadosPadariasPage({
     isNonFiscal: boolean;
     completedSale: PosCompletedSale;
   }) => {
-    setProducts((curr) =>
-      curr.map((prod) => {
-        const soldItem = payload.items.find((i) => i.product.id === prod.id);
-        if (!soldItem) return prod;
-        return {
-          ...prod,
-          currentStock: Math.max(0, prod.currentStock - soldItem.quantity),
-        };
-      }),
-    );
+    let nextBatches = [...batches];
+    const saleMovements: ErpStockMovement[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const soldItem of payload.items) {
+      const targetProd = products.find((p) => p.id === soldItem.product.id);
+      const deduction = deductBatchesFEFO(
+        nextBatches,
+        soldItem.product.id,
+        soldItem.quantity,
+        { excludeExpired: true },
+      );
+      nextBatches = deduction.batches;
+
+      if (deduction.deducted > 0) {
+        const unitCost = targetProd?.unitCost ?? soldItem.product.unitCost ?? 0;
+        saleMovements.push({
+          id: `mov-pdv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: soldItem.product.id,
+          productName: targetProd?.description ?? soldItem.product.name,
+          type: "SAIDA",
+          packagingLabel: "PDV Unificado",
+          unitCode: targetProd?.unit ?? soldItem.product.unit ?? "UN",
+          factorToBase: 1,
+          rawQuantity: deduction.deducted,
+          baseQuantityDelta: -deduction.deducted,
+          baseUnit: targetProd?.unit ?? soldItem.product.unit ?? "UN",
+          unitCost,
+          totalCost: Number((deduction.deducted * unitCost).toFixed(2)),
+          supplier: targetProd?.supplierName ?? "Estoque Interno",
+          batchCode: deduction.touchedBatchCodes.join(", ") || "PDV",
+          reason: `Venda PDV ${payload.completedSale.saleCode}`,
+          operator: currentOperator.name,
+          createdAt: nowIso,
+        });
+      }
+    }
+
+    setBatches(nextBatches);
+    if (saleMovements.length > 0) {
+      setMovements((curr) => [...saleMovements, ...curr]);
+    }
+    setProducts((curr) => syncProductsFromBatches(curr, nextBatches));
 
     let cashAdd = 0;
     let pixAdd = 0;
@@ -1121,24 +1549,40 @@ export default function MercadosPadariasPage({
             {OPERATION_MENU.map((item) => {
               const Icon = item.icon;
               const isActive = activeMenu === item.id;
+              const badgeCount =
+                item.id === "estoque"
+                  ? stockAlerts.totalAlertCount
+                  : item.id === "promocoes"
+                    ? activePromotionsCount
+                    : 0;
 
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveMenu(item.id)}
-                  className={`flex h-[40px] w-full items-center gap-3 px-5 text-left text-[13px] transition-colors ${
+                  onClick={() => {
+                    setOpenBarcodeEntryOnStock(false);
+                    setActiveMenu(item.id);
+                  }}
+                  className={`flex h-[40px] w-full items-center justify-between px-5 text-left text-[13px] transition-colors ${
                     isActive
                       ? "border-r-[3px] border-[#3b82f6] bg-white/10 font-semibold text-white"
                       : "font-normal text-blue-100/80 hover:bg-white/5 hover:text-white"
                   }`}
                 >
-                  <Icon
-                    className={`h-[18px] w-[18px] shrink-0 ${
-                      isActive ? "text-[#ff8d28]" : "text-blue-200/80"
-                    }`}
-                  />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon
+                      className={`h-[18px] w-[18px] shrink-0 ${
+                        isActive ? "text-[#ff8d28]" : "text-blue-200/80"
+                      }`}
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                  {badgeCount > 0 && (
+                    <span className="rounded-full bg-[#ff8d28] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                      {badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1181,51 +1625,219 @@ export default function MercadosPadariasPage({
 
       {/* Right Column: Top Header Bar + Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top White Header Bar (Identical to Figma) */}
+        {/* Top White Header Bar */}
         <header className="flex h-[66px] shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
-          {/* Global Search Input */}
+          {/* Global Search Input + Dropdown */}
           <div className="relative w-full max-w-[390px]">
             <MagnifyingGlassIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={globalSearchQuery}
               onChange={(e) => setGlobalSearchQuery(e.target.value)}
-              placeholder="Buscar produtos, clientes, vendas..."
+              placeholder="Buscar produtos, SKU, categoria ou EAN..."
               aria-label="Busca global"
               className="h-[36px] w-full rounded-[8px] border border-slate-200 bg-white pl-10 pr-4 text-[12px] text-slate-700 placeholder:text-slate-400 focus:border-[#203f9f] focus:outline-none"
             />
+            {globalSearchMatches.length > 0 && (
+              <div className="absolute left-0 right-0 top-[42px] z-40 overflow-hidden rounded-[10px] border border-slate-200 bg-white shadow-xl">
+                {globalSearchMatches.map((prod) => (
+                  <button
+                    key={prod.id}
+                    type="button"
+                    onClick={() => {
+                      setProductsFilterFromHeader(prod.description);
+                      setGlobalSearchQuery("");
+                      setActiveMenu("produtos");
+                    }}
+                    className="flex w-full items-center justify-between border-b border-slate-100 px-3.5 py-2 text-left text-[11px] last:border-b-0 hover:bg-slate-50"
+                  >
+                    <div>
+                      <p className="font-bold text-slate-800">{prod.description}</p>
+                      <p className="text-[10px] text-slate-400">
+                        SKU {prod.code || "—"} • {prod.category}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono">
+                      <p className="font-bold text-[#203f9f]">
+                        {formatCurrency(prod.salePrice)}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        {getProductTotalStock(prod.id, batches)} {prod.unit}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Right Status, Notifications & Profile */}
-          <div className="flex items-center gap-5">
-            <span className="hidden items-center gap-1.5 rounded-full border border-[#00a86b]/30 bg-[#e6f9f1] px-3 py-1 text-[10px] font-bold text-[#008f58] sm:inline-flex">
-              <WifiIcon className="h-3.5 w-3.5" />
-              <span>PDV Online</span>
-            </span>
-
+          <div className="relative flex items-center gap-4">
             <button
               type="button"
-              aria-label="Notificações"
-              className="relative rounded-full p-1 text-slate-700 hover:bg-slate-100"
+              onClick={() => setActiveMenu("pdv")}
+              className="hidden items-center gap-1.5 rounded-full border border-[#00a86b]/30 bg-[#e6f9f1] px-3 py-1 text-[10px] font-bold text-[#008f58] hover:bg-[#d5f5e8] sm:inline-flex"
             >
-              <BellIcon className="h-5 w-5" />
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#ffcc00] text-[9px] font-bold text-slate-900">
-                3
-              </span>
+              <WifiIcon className="h-3.5 w-3.5" />
+              <span>PDV Online</span>
             </button>
 
-            <div className="flex items-center gap-2.5">
-              <div className="hidden text-right sm:block">
-                <p className="text-[12px] font-bold leading-tight text-slate-900">
-                  Amabily Restaurante
-                </p>
-                <p className="text-[10px] text-slate-400">carlos@gmail.com</p>
-              </div>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Notificações"
+                onClick={() => {
+                  setIsNotifPopoverOpen((prev) => !prev);
+                  setIsUserMenuOpen(false);
+                }}
+                className="relative rounded-full p-1 text-slate-700 hover:bg-slate-100"
+              >
+                <BellIcon className="h-5 w-5" />
+                {stockAlerts.totalAlertCount > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#ffcc00] text-[9px] font-bold text-slate-900">
+                    {stockAlerts.totalAlertCount}
+                  </span>
+                )}
+              </button>
 
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5b192c] text-[9px] font-bold text-amber-300">
-                Amabily
-              </div>
-              <ChevronDownIcon className="h-3.5 w-3.5 text-slate-400" />
+              {isNotifPopoverOpen && (
+                <div className="absolute right-0 top-[40px] z-40 w-[320px] rounded-[12px] border border-slate-200 bg-white p-4 shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <h3 className="text-[13px] font-bold text-slate-900">
+                      Alertas de Estoque ({stockAlerts.totalAlertCount})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNotifPopoverOpen(false);
+                        setActiveMenu("estoque");
+                      }}
+                      className="text-[11px] font-bold text-[#203f9f] hover:underline"
+                    >
+                      Ver Estoque
+                    </button>
+                  </div>
+
+                  {stockAlerts.totalAlertCount === 0 ? (
+                    <p className="py-4 text-center text-[11px] text-slate-400">
+                      Nenhum alerta de vencimento ou estoque baixo.
+                    </p>
+                  ) : (
+                    <ul className="mt-2 max-h-[260px] space-y-2 overflow-y-auto text-[11px]">
+                      {stockAlerts.expiredBatches.map(({ batch, product }) => (
+                        <li
+                          key={`exp-${batch.id}`}
+                          className="rounded-[8px] border border-rose-200 bg-rose-50 px-2.5 py-2 text-rose-800"
+                        >
+                          <strong>Vencido:</strong> {product.description} (Lote {batch.batchCode} •{" "}
+                          {batch.quantityBase} {product.unit})
+                        </li>
+                      ))}
+                      {stockAlerts.nearExpiryBatches.map(({ batch, product, daysRemaining }) => (
+                        <li
+                          key={`near-${batch.id}`}
+                          className="rounded-[8px] border border-amber-200 bg-amber-50 px-2.5 py-2 text-amber-900"
+                        >
+                          <strong>Vence em {daysRemaining}d:</strong> {product.description} (Lote{" "}
+                          {batch.batchCode} • {formatIsoDateToBr(batch.expiryDate)})
+                        </li>
+                      ))}
+                      {stockAlerts.lowStockProducts.map(({ product, sellableStock }) => (
+                        <li
+                          key={`low-${product.id}`}
+                          className="rounded-[8px] border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-700"
+                        >
+                          <strong>Estoque Baixo:</strong> {product.description} ({sellableStock}/
+                          {product.minStock} {product.unit})
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUserMenuOpen((prev) => !prev);
+                  setIsNotifPopoverOpen(false);
+                }}
+                aria-label="Menu do usuário"
+                className="flex items-center gap-2.5 rounded-lg px-1.5 py-1 hover:bg-slate-50"
+              >
+                <div className="hidden text-right sm:block">
+                  <p className="text-[12px] font-bold leading-tight text-slate-900">
+                    {storeSettings.nomeFantasia || "Amabily Restaurante"}
+                  </p>
+                  <p className="text-[10px] text-slate-400">
+                    {currentOperator.name} ({formatOperatorRoleLabel(currentOperator.role)})
+                  </p>
+                </div>
+
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5b192c] text-[9px] font-bold text-amber-300">
+                  {storeSettings.nomeFantasia?.slice(0, 7) || "Amabily"}
+                </div>
+                <ChevronDownIcon className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+
+              {isUserMenuOpen && (
+                <div className="absolute right-0 top-[46px] z-40 w-[230px] overflow-hidden rounded-[12px] border border-slate-200 bg-white py-1.5 text-[12px] shadow-2xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setOpenBarcodeEntryOnStock(true);
+                      setActiveMenu("estoque");
+                    }}
+                    className="block w-full px-4 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Entrada no Estoque (Bip)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setActiveMenu("produtos");
+                    }}
+                    className="block w-full px-4 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Catálogo de Produtos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setActiveMenu("promocoes");
+                    }}
+                    className="block w-full px-4 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Promoções &amp; Descontos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setActiveMenu("pdv");
+                    }}
+                    className="block w-full px-4 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Frente de Caixa (PDV)
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setIsResetConfirmOpen(true);
+                    }}
+                    className="block w-full px-4 py-2 text-left font-semibold text-rose-600 hover:bg-rose-50"
+                  >
+                    Restaurar dados iniciais
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </header>
@@ -1238,6 +1850,7 @@ export default function MercadosPadariasPage({
               terminalName={storeSettings.terminalName}
               isCashierOpen={isCashierOpen}
               catalog={posCatalog}
+              promotions={promotions}
               bookletCustomers={customers}
               storeSettings={storeSettings}
               onRequestOpenCashier={() => setActiveMenu("caixa")}
@@ -1253,13 +1866,43 @@ export default function MercadosPadariasPage({
               initialClosings={FIGMA_DEFAULT_CLOSINGS}
               onShiftStatusChange={setIsCashierOpen}
             />
+          ) : activeMenu === "produtos" ? (
+            <ProductsScreen
+              products={products}
+              batches={batches}
+              promotions={promotions}
+              initialSearchQuery={productsFilterFromHeader}
+              onSaveProduct={handleSaveProduct}
+              onDeleteProduct={handleDeleteProduct}
+              onAddPackaging={handleAddPackaging}
+              onRemovePackaging={handleRemovePackaging}
+              onOpenStockEntryForProduct={() => {
+                setOpenBarcodeEntryOnStock(true);
+                setActiveMenu("estoque");
+              }}
+            />
           ) : activeMenu === "estoque" ? (
             <InventoryScreen
               products={products}
+              batches={batches}
+              movements={movements}
               suppliers={suppliers}
-              onSaveProduct={handleSaveProduct}
-              onDeleteProduct={handleDeleteProduct}
-              onSaveSupplier={handleSaveSupplier}
+              operatorName={currentOperator.name}
+              initialOpenBarcodeEntry={openBarcodeEntryOnStock}
+              onConfirmBarcodeEntries={handleConfirmBarcodeEntries}
+              onConfirmStockAdjust={handleConfirmStockAdjust}
+              onRequestLinkUnknownBarcode={(ean) => setQuickLinkBarcode(ean)}
+              onRequestCreateProductUnknownBarcode={(ean) =>
+                setQuickCreateProductBarcode(ean)
+              }
+            />
+          ) : activeMenu === "promocoes" ? (
+            <PromotionsScreen
+              products={products}
+              promotions={promotions}
+              onSavePromotion={handleSavePromotion}
+              onTogglePromotion={handleTogglePromotion}
+              onDeletePromotion={handleDeletePromotion}
             />
           ) : activeMenu === "fornecedores" ? (
             <SuppliersScreen
@@ -1690,6 +2333,63 @@ export default function MercadosPadariasPage({
                 Confirmar
               </button>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modais rápidos originados por EAN desconhecido na Entrada por Bip */}
+      <ProductFormModal
+        isOpen={Boolean(quickCreateProductBarcode)}
+        editingProduct={null}
+        initialBarcode={quickCreateProductBarcode ?? ""}
+        onClose={() => setQuickCreateProductBarcode(null)}
+        onSave={handleSaveProduct}
+      />
+
+      <PackagingModal
+        isOpen={Boolean(quickLinkBarcode)}
+        products={products}
+        initialBarcode={quickLinkBarcode ?? ""}
+        onClose={() => setQuickLinkBarcode(null)}
+        onAddPackaging={handleAddPackaging}
+        onRemovePackaging={handleRemovePackaging}
+      />
+
+      {/* Modal de Confirmação: Restaurar Dados Iniciais */}
+      {isResetConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
+          onClick={() => setIsResetConfirmOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Restaurar dados iniciais"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[400px] rounded-[14px] bg-white p-6 shadow-2xl"
+          >
+            <h2 className="text-[16px] font-bold text-slate-900">
+              Restaurar dados iniciais
+            </h2>
+            <p className="mt-2 text-[12px] text-slate-600">
+              Isso limpará as alterações locais de Produtos, Lotes FEFO, Movimentações e Promoções,
+              restaurando o estado inicial de demonstração. Deseja continuar?
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsResetConfirmOpen(false)}
+                className="h-[34px] rounded-[8px] border border-slate-300 bg-white px-4 text-[12px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmResetDemo}
+                className="h-[34px] rounded-[8px] bg-rose-600 px-4 text-[12px] font-semibold text-white hover:bg-rose-700"
+              >
+                Confirmar Restauração
+              </button>
+            </div>
           </div>
         </div>
       )}

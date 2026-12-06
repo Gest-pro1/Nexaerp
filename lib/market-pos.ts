@@ -1,3 +1,5 @@
+import type { ProductPackaging } from "@/lib/market-inventory";
+
 export type PosPaymentMethod = "cash" | "pix" | "credit" | "debit" | "booklet";
 
 export interface PosProduct {
@@ -9,7 +11,12 @@ export interface PosProduct {
   unit?: string;
   unitCost?: number;
   unitPrice: number;
+  regularUnitPrice?: number;
+  promoLabel?: string;
   stockQuantity: number;
+  sellableStockQuantity?: number;
+  expiredStockQuantity?: number;
+  packagings?: ProductPackaging[];
   active?: boolean;
 }
 
@@ -17,6 +24,8 @@ export interface PosCartItem {
   product: PosProduct;
   quantity: number;
   discount: number;
+  promoLabel?: string;
+  regularUnitPrice?: number;
 }
 
 export interface PosPaymentLaunch {
