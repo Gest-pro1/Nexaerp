@@ -51,13 +51,16 @@ export default function TenantRouteGuard({
         return;
       }
 
+      if (res.status === "authenticated_admin") {
+        setAuthState("authorized");
+        return;
+      }
+
       setAuthState("denied");
 
       if (res.status === "unauthenticated") {
         clearAuth();
         router.replace("/login?reason=session_expired");
-      } else if (res.status === "authenticated_admin") {
-        router.replace("/Admin");
       } else if (res.status === "password_change_required") {
         const emailQuery = res.user?.email
           ? `&email=${encodeURIComponent(res.user.email)}`

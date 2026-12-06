@@ -49,6 +49,7 @@ export default function MenuModulosPage() {
 	const router = useRouter();
 	const [authState, setAuthState] = useState<"checking" | "authorized" | "denied">("checking");
 	const [authorizedSegment, setAuthorizedSegment] = useState<SegmentoRouteSlug | null>(null);
+	const [isAdminAccess, setIsAdminAccess] = useState(false);
 	const [selectedModule, setSelectedModule] = useState("lojas-varejo");
 
 	useEffect(() => {
@@ -70,8 +71,17 @@ export default function MenuModulosPage() {
 			if (!isMounted) return;
 
 			if (res.status === "authenticated_tenant" && res.segmentRoute) {
+				setIsAdminAccess(false);
 				setAuthorizedSegment(res.segmentRoute);
 				setSelectedModule(res.segmentRoute);
+				setAuthState("authorized");
+				return;
+			}
+
+			if (res.status === "authenticated_admin") {
+				setIsAdminAccess(true);
+				setAuthorizedSegment(null);
+				setSelectedModule("mercados-padarias");
 				setAuthState("authorized");
 				return;
 			}
@@ -81,8 +91,6 @@ export default function MenuModulosPage() {
 			if (res.status === "unauthenticated") {
 				clearAuth();
 				router.replace("/login?reason=session_expired");
-			} else if (res.status === "authenticated_admin") {
-				router.replace("/Admin");
 			} else if (res.status === "password_change_required") {
 				const emailQuery = res.user?.email
 					? `&email=${encodeURIComponent(res.user.email)}`
@@ -100,7 +108,7 @@ export default function MenuModulosPage() {
 		};
 	}, [router]);
 
-	if (authState !== "authorized" || !authorizedSegment) {
+	if (authState !== "authorized" || (!isAdminAccess && !authorizedSegment)) {
 		return (
 			<main className="relative isolate flex min-h-svh w-full items-center justify-center overflow-x-hidden bg-[#f3f4f6] px-4 py-8 text-gray-950 sm:px-6 sm:py-12">
 				<div aria-hidden="true" className="absolute inset-x-0 top-0 -z-10 h-[52svh] min-h-65 bg-[#2444b2]" />
@@ -149,9 +157,9 @@ export default function MenuModulosPage() {
 								name="module"
 								value={id}
 								checked={selectedModule === id}
-								disabled={id !== authorizedSegment}
+								disabled={!isAdminAccess && id !== authorizedSegment}
 								onChange={() => {
-									if (id === authorizedSegment) {
+									if (isAdminAccess || id === authorizedSegment) {
 										setSelectedModule(id);
 									}
 								}}
@@ -170,12 +178,22 @@ export default function MenuModulosPage() {
 
 				<button
 					type="button"
-					onClick={() => router.push(`/modulos/${authorizedSegment}`)}
+					onClick={() => router.push(`/modulos/${isAdminAccess ? selectedModule : authorizedSegment}`)}
 					className="mt-7 flex min-h-12 w-full items-center justify-center gap-2 rounded-[7px] bg-[#2444b2] text-sm font-semibold text-white shadow-[0_2px_8px_rgba(36,68,178,0.25)] transition-colors hover:bg-[#1e3a9c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 sm:h-10 sm:min-h-0 cursor-pointer"
 				>
 					Acessar Painel
 					<ArrowRightIcon aria-hidden="true" className="size-4" strokeWidth={2} />
 				</button>
+
+				{isAdminAccess && (
+					<button
+						type="button"
+						onClick={() => router.push("/Admin")}
+						className="mt-2.5 flex min-h-10 w-full items-center justify-center rounded-[7px] border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer"
+					>
+						Voltar ao Painel Admin
+					</button>
+				)}
 			</section>
 		</main>
 	);

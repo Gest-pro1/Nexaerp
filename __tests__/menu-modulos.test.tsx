@@ -2,6 +2,8 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import MenuModulosPage from '@/app/menu-modulos/page';
+import AdminLayout from '@/app/components/ManuPage';
+import TenantRouteGuard from '@/components/auth/TenantRouteGuard';
 import { api, ApiError } from '@/lib/api';
 import { clearAuth, saveToken, type PlatformAdminUser, type TenantUser } from '@/lib/auth';
 
@@ -146,7 +148,7 @@ describe('MenuModulosPage Component Tests (V2 Authoritative Session)', () => {
     });
   });
 
-  it('redirects platform admin away from /menu-modulos to /Admin', async () => {
+  it('allows platform admin to access /menu-modulos, select any module, and enter /modulos/*', async () => {
     saveToken('admin-jwt');
     const adminUser: PlatformAdminUser = {
       id: 'adm-1',
@@ -162,7 +164,70 @@ describe('MenuModulosPage Component Tests (V2 Authoritative Session)', () => {
     render(<MenuModulosPage />);
 
     await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith('/Admin');
+      expect(screen.getByRole('heading', { name: /login realizado!/i })).toBeInTheDocument();
     });
+
+    const radioLojas = screen.getByDisplayValue('lojas-varejo') as HTMLInputElement;
+    const radioBares = screen.getByDisplayValue('bares-restaurantes') as HTMLInputElement;
+    const radioSaloes = screen.getByDisplayValue('saloes-barbearias') as HTMLInputElement;
+    const radioMercados = screen.getByDisplayValue('mercados-padarias') as HTMLInputElement;
+
+    expect(radioLojas).not.toBeDisabled();
+    expect(radioBares).not.toBeDisabled();
+    expect(radioSaloes).not.toBeDisabled();
+    expect(radioMercados).not.toBeDisabled();
+    expect(radioMercados).toBeChecked();
+
+    fireEvent.click(radioBares);
+    expect(radioBares).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /acessar painel/i }));
+    expect(mockPush).toHaveBeenCalledWith('/modulos/bares-restaurantes');
+
+    fireEvent.click(screen.getByRole('button', { name: /voltar ao painel admin/i }));
+    expect(mockPush).toHaveBeenCalledWith('/Admin');
+  });
+
+  it('renders Módulos button in Admin sidebar linking to /menu-modulos and authorizes platform admin in TenantRouteGuard', async () => {
+    saveToken('admin-jwt');
+    const adminUser: PlatformAdminUser = {
+      id: 'adm-1',
+      email: 'admin@nexaerp.com',
+      nome: 'Admin',
+      actorTipo: 'admin_plataforma',
+      nivel: 'superadmin',
+      ativo: true,
+      empresa_id: null,
+    };
+    getTestNav().pathname = '/Admin';
+    vi.spyOn(api.auth, 'me').mockResolvedValueOnce(adminUser);
+
+    render(
+      <AdminLayout>
+        <div>CONTEUDO ADMIN</div>
+      </AdminLayout>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('CONTEUDO ADMIN')).toBeInTheDocument();
+    });
+
+    const modulosLink = screen.getByRole('link', { name: 'Módulos' });
+    expect(modulosLink).toHaveAttribute('href', '/menu-modulos');
+
+    // TenantRouteGuard authorizes platform admin on /modulos/mercados-padarias
+    getTestNav().pathname = '/modulos/mercados-padarias';
+    vi.spyOn(api.auth, 'me').mockResolvedValueOnce(adminUser);
+
+    render(
+      <TenantRouteGuard>
+        <div>MODULO MERCADOS AUTORIZADO</div>
+      </TenantRouteGuard>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('MODULO MERCADOS AUTORIZADO')).toBeInTheDocument();
+    });
+    expect(mockReplace).not.toHaveBeenCalledWith('/Admin');
   });
 });

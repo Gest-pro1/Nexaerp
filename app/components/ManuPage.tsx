@@ -17,6 +17,7 @@ import {
   BellIcon,
   ChevronDownIcon,
   Bars3Icon,
+  Squares2X2Icon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 
@@ -24,6 +25,7 @@ const navigation = [
   { name: "Licenças", href: "/Admin", icon: ShieldCheckIcon },
   { name: "Estatísticas", href: "/Admin/Estatisticas", icon: PresentationChartLineIcon },
   { name: "Receita", href: "/Admin/Receitas", icon: BanknotesIcon },
+  { name: "Módulos", href: "/menu-modulos", icon: Squares2X2Icon },
 ];
 
 const configuration = [
