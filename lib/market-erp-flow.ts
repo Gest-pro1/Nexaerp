@@ -1,8 +1,10 @@
 import {
   formatExpirationDate,
+  getInventoryUnitName,
   parseExpirationDate,
   type InventoryProduct,
   type InventorySupplier,
+  type InventoryUnit,
   type ProductPackaging,
 } from "@/lib/market-inventory";
 import type {
@@ -79,7 +81,7 @@ export interface PersistedCashierClosing {
   movements: PersistedCashierMovement[];
 }
 
-export type BaseUnit = "UN" | "KG" | "L";
+export type BaseUnit = InventoryUnit;
 
 export type ErpMovementType = "ENTRADA" | "SAIDA" | "AJUSTE";
 
@@ -218,7 +220,7 @@ export function ensureProductPackagings(
   const baseUnitCode = product.unit || "UN";
   const basePkg: ProductPackaging = {
     id: `${product.id}-pkg-base`,
-    label: baseUnitCode === "KG" ? "Quilo (Base)" : baseUnitCode === "L" ? "Litro (Base)" : "Unidade",
+    label: getInventoryUnitName(baseUnitCode),
     unitCode: baseUnitCode,
     barcode: product.barcode,
     factorToBase: 1,

@@ -522,3 +522,88 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
     expect(within(payDialog).getByRole("button", { name: /Caderneta\s*F10/i })).toBeInTheDocument();
   });
 });
+
+describe("Siglas de Unidade (PCT, FD/FARDO, KIT, PC/PÇ) em Produtos e Estoque", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("disponibiliza PCT, FD, FARDO, KIT, PC e PÇ no formulário de Novo Produto e no Estoque", () => {
+    render(<MercadosPadariasPage />);
+
+    // 1. Produtos -> Novo Produto
+    fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
+    fireEvent.click(screen.getByRole("button", { name: /Novo Produto/i }));
+    const prodDialog = screen.getByRole("dialog", { name: "Novo Produto" });
+
+    const unitSelect = within(prodDialog).getByLabelText(/Unidade Base do Estoque/i);
+    for (const label of [
+      "PCT - Pacote",
+      "FD - Fardo",
+      "FARDO - Fardo",
+      "KIT - Kit",
+      "PC - Peça",
+      "PÇ - Peça",
+    ]) {
+      expect(within(unitSelect).getByRole("option", { name: label })).toBeInTheDocument();
+    }
+
+    fireEvent.change(within(prodDialog).getByLabelText(/Nome do Produto \*/i), {
+      target: { value: "Kit Café + Filtro" },
+    });
+    fireEvent.change(within(prodDialog).getByLabelText(/Código \/ SKU \*/i), {
+      target: { value: "3001" },
+    });
+    fireEvent.change(unitSelect, { target: { value: "KIT" } });
+    fireEvent.change(within(prodDialog).getByLabelText(/Código de Barras da Unidade Base/i), {
+      target: { value: "7898888000333" },
+    });
+    fireEvent.click(within(prodDialog).getByRole("button", { name: "Cadastrar Produto" }));
+
+    expect(screen.getByText("Kit Café + Filtro")).toBeInTheDocument();
+
+    // 2. Estoque -> Filtro de unidade e Entrada por Bip com escolha de sigla (PÇ / FARDO / etc.)
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    const stockUnitFilter = screen.getByLabelText("Filtrar unidade no estoque");
+    for (const label of [
+      "PCT - Pacote",
+      "FD - Fardo",
+      "FARDO - Fardo",
+      "KIT - Kit",
+      "PC - Peça",
+      "PÇ - Peça",
+    ]) {
+      expect(within(stockUnitFilter).getByRole("option", { name: label })).toBeInTheDocument();
+    }
+
+    fireEvent.change(stockUnitFilter, { target: { value: "KIT" } });
+    expect(screen.getByText("Produtos por Categorias (1)")).toBeInTheDocument();
+    expect(screen.getByText("Kit Café + Filtro")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Entrada por Bip/i }));
+    const bipDialog = screen.getByRole("dialog", { name: /Entrada de Estoque por Bip/i });
+    fireEvent.change(within(bipDialog).getByLabelText(/Leitor de Código de Barras/i), {
+      target: { value: "7898888000333" },
+    });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+
+    const entryUnitSelect = within(bipDialog).getByLabelText("Unidade da entrada");
+    for (const label of [
+      "PCT - Pacote",
+      "FD - Fardo",
+      "FARDO - Fardo",
+      "KIT - Kit",
+      "PC - Peça",
+      "PÇ - Peça",
+    ]) {
+      expect(within(entryUnitSelect).getByRole("option", { name: label })).toBeInTheDocument();
+    }
+
+    fireEvent.change(entryUnitSelect, { target: { value: "PÇ" } });
+    expect(within(bipDialog).getByText("Qtd (PÇ) *")).toBeInTheDocument();
+    fireEvent.click(within(bipDialog).getByRole("button", { name: /Confirmar Entrada/i }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Movimentações \(1\)/i }));
+    expect(screen.getByText("+1 KIT")).toBeInTheDocument();
+  });
+});

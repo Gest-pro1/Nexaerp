@@ -15,6 +15,7 @@ import {
   EMPTY_INVENTORY_PRODUCTS,
   EMPTY_INVENTORY_SUPPLIERS,
   INVENTORY_CATEGORIES,
+  INVENTORY_UNITS,
   type InventoryProduct,
   type InventorySupplier,
   type StockMovementRecord,
@@ -136,6 +137,7 @@ export default function InventoryScreen({
   };
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
+  const [selectedUnit, setSelectedUnit] = useState("ALL");
   const [expandedProductIds, setExpandedProductIds] = useState<string[]>([]);
   const [movPage, setMovPage] = useState(1);
 
@@ -165,6 +167,7 @@ export default function InventoryScreen({
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (selectedCategory !== "ALL" && p.category !== selectedCategory) return false;
+      if (selectedUnit !== "ALL" && p.unit !== selectedUnit) return false;
       if (!q) return true;
       const pkgs = ensureProductPackagings(p);
       const prodBatches = batches.filter((b) => b.productId === p.id && b.quantityBase > 0);
@@ -180,7 +183,7 @@ export default function InventoryScreen({
         )
       );
     });
-  }, [batches, products, searchQuery, selectedCategory]);
+  }, [batches, products, searchQuery, selectedCategory, selectedUnit]);
 
   const filteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -396,19 +399,35 @@ export default function InventoryScreen({
           </div>
 
           {activeTab === "produtos" && (
-            <select
-              aria-label="Filtrar categoria no estoque"
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="h-[36px] rounded-[8px] border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-700"
-            >
-              <option value="ALL">Todas as Categorias</option>
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
+            <>
+              <select
+                aria-label="Filtrar categoria no estoque"
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="h-[36px] rounded-[8px] border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-700"
+              >
+                <option value="ALL">Todas as Categorias</option>
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filtrar unidade no estoque"
+                value={selectedUnit}
+                onChange={(e) => setSelectedUnit(e.target.value)}
+                className="h-[36px] rounded-[8px] border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-700"
+              >
+                <option value="ALL">Todas as Unidades</option>
+                {INVENTORY_UNITS.map((unitOption) => (
+                  <option key={unitOption.value} value={unitOption.value}>
+                    {unitOption.label}
+                  </option>
+                ))}
+              </select>
+            </>
           )}
         </div>
 

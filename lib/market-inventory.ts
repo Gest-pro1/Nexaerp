@@ -1,4 +1,14 @@
-export type InventoryUnit = "UN" | "KG" | "PCT" | "CX" | "L" | "FD";
+export type InventoryUnit =
+  | "UN"
+  | "KG"
+  | "L"
+  | "PCT"
+  | "FD"
+  | "FARDO"
+  | "CX"
+  | "KIT"
+  | "PC"
+  | "PÇ";
 
 export type StockMovementType = "entry" | "exit" | "adjustment";
 
@@ -85,11 +95,40 @@ export const INVENTORY_CATEGORIES: string[] = [
 export const INVENTORY_UNITS: { value: InventoryUnit; label: string }[] = [
   { value: "UN", label: "UN - Unidade" },
   { value: "KG", label: "KG - Quilograma" },
-  { value: "PCT", label: "PCT - Pacote" },
-  { value: "CX", label: "CX - Caixa" },
   { value: "L", label: "L - Litro" },
+  { value: "PCT", label: "PCT - Pacote" },
   { value: "FD", label: "FD - Fardo" },
+  { value: "FARDO", label: "FARDO - Fardo" },
+  { value: "CX", label: "CX - Caixa" },
+  { value: "KIT", label: "KIT - Kit" },
+  { value: "PC", label: "PC - Peça" },
+  { value: "PÇ", label: "PÇ - Peça" },
 ];
+
+export function getInventoryUnitName(unit: string): string {
+  switch (unit.trim().toUpperCase()) {
+    case "UN":
+      return "Unidade";
+    case "KG":
+      return "Quilo (Base)";
+    case "L":
+      return "Litro (Base)";
+    case "PCT":
+      return "Pacote";
+    case "FD":
+    case "FARDO":
+      return "Fardo";
+    case "CX":
+      return "Caixa";
+    case "KIT":
+      return "Kit";
+    case "PC":
+    case "PÇ":
+      return "Peça";
+    default:
+      return unit.trim() || "Unidade";
+  }
+}
 
 export const BRAZILIAN_STATES: string[] = [
   "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA",

@@ -9,10 +9,12 @@ import {
   ViewColumnsIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
-import type {
-  InventoryProduct,
-  InventorySupplier,
-  ProductPackaging,
+import {
+  getInventoryUnitName,
+  INVENTORY_UNITS,
+  type InventoryProduct,
+  type InventorySupplier,
+  type ProductPackaging,
 } from "@/lib/market-inventory";
 import {
   calcEffectiveUnitCost,
@@ -350,7 +352,7 @@ export function BarcodeEntryModal({
               Entrada de Estoque por Bip (Custo + Margem → Venda)
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Bipe a unidade, fardo ou caixa; a conversão para unidade base e o markup divisor são automáticos.
+              Bipe a unidade, pacote (PCT), fardo (FD/FARDO), kit (KIT), peça (PC/PÇ) ou caixa (CX); a conversão e o markup divisor são automáticos.
             </p>
           </div>
           <button
@@ -570,8 +572,8 @@ export function BarcodeEntryModal({
                       </button>
                     </div>
 
-                    {/* Linha 1: Qtd, Fornecedor, Lote, Validade */}
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {/* Linha 1: Qtd, Unidade/Sigla, Fornecedor, Lote, Validade */}
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                       <div>
                         <label className="block text-[10px] font-semibold text-slate-600">
                           Qtd ({draft.packaging.unitCode}) *
@@ -591,6 +593,45 @@ export function BarcodeEntryModal({
                           }
                           className="mt-1 h-[32px] w-full rounded-[6px] border border-slate-300 px-2.5 text-[12px] font-bold text-slate-800"
                         />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600">
+                          Unidade / Sigla
+                        </label>
+                        <select
+                          aria-label="Unidade da entrada"
+                          value={draft.packaging.unitCode}
+                          onChange={(e) => {
+                            const nextUnit = e.target.value;
+                            setDrafts((curr) =>
+                              curr.map((x) =>
+                                x.draftId === draft.draftId
+                                  ? {
+                                      ...x,
+                                      packaging: {
+                                        ...x.packaging,
+                                        unitCode: nextUnit,
+                                        label: getInventoryUnitName(nextUnit),
+                                      },
+                                    }
+                                  : x,
+                              ),
+                            );
+                          }}
+                          className="mt-1 h-[32px] w-full rounded-[6px] border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-800"
+                        >
+                          {!INVENTORY_UNITS.some((u) => u.value === draft.packaging.unitCode) && (
+                            <option value={draft.packaging.unitCode}>
+                              {draft.packaging.unitCode}
+                            </option>
+                          )}
+                          {INVENTORY_UNITS.map((unitOption) => (
+                            <option key={unitOption.value} value={unitOption.value}>
+                              {unitOption.label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       <div>

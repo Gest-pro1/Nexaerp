@@ -13,7 +13,9 @@ import {
 } from "@heroicons/react/24/outline";
 import {
   generateEan13,
+  getInventoryUnitName,
   INVENTORY_CATEGORIES,
+  INVENTORY_UNITS,
   type InventoryProduct,
   type InventoryUnit,
   type ProductPackaging,
@@ -77,10 +79,8 @@ export function ProductFormModal({
       setName(editingProduct.description);
       setSku(editingProduct.code ?? "");
       setCategory(editingProduct.category || INVENTORY_CATEGORIES[0]);
-      const normalizedUnit: BaseUnit =
-        editingProduct.unit === "KG" || editingProduct.unit === "L"
-          ? editingProduct.unit
-          : "UN";
+      const matchedUnit = INVENTORY_UNITS.find((u) => u.value === editingProduct.unit)?.value;
+      const normalizedUnit: BaseUnit = matchedUnit ?? "UN";
       setBaseUnit(normalizedUnit);
       setMinStock(String(editingProduct.minStock ?? 0));
       setBarcode(editingProduct.barcode || "");
@@ -123,6 +123,7 @@ export function ProductFormModal({
         pkg.isBase || pkg.factorToBase === 1
           ? {
               ...pkg,
+              label: getInventoryUnitName(baseUnit),
               unitCode: baseUnit,
               barcode: cleanBarcode,
             }
@@ -147,7 +148,7 @@ export function ProductFormModal({
       const id = `prod-${Date.now()}`;
       const basePkg: ProductPackaging = {
         id: `pkg-${Date.now()}-un`,
-        label: baseUnit === "KG" ? "Quilo (Base)" : baseUnit === "L" ? "Litro (Base)" : "Unidade",
+        label: getInventoryUnitName(baseUnit),
         unitCode: baseUnit,
         barcode: cleanBarcode,
         factorToBase: 1,
@@ -278,9 +279,11 @@ export function ProductFormModal({
                 onChange={(e) => setBaseUnit(e.target.value as BaseUnit)}
                 className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 bg-white px-2.5 text-[12px] text-slate-800 focus:border-[#203f9f] focus:outline-none"
               >
-                <option value="UN">UN - Unidade</option>
-                <option value="KG">KG - Quilograma</option>
-                <option value="L">L - Litro</option>
+                {INVENTORY_UNITS.map((unitOption) => (
+                  <option key={unitOption.value} value={unitOption.value}>
+                    {unitOption.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -424,8 +427,11 @@ export function ProductFormModal({
 
 const PACKAGING_PRESETS: { label: string; unitCode: string; factorToBase: number }[] = [
   { label: "Unidade", unitCode: "UN", factorToBase: 1 },
+  { label: "Peça", unitCode: "PC", factorToBase: 1 },
+  { label: "Pacote c/ 6", unitCode: "PCT", factorToBase: 6 },
   { label: "Fardo c/ 6", unitCode: "FD", factorToBase: 6 },
   { label: "Fardo c/ 12", unitCode: "FD", factorToBase: 12 },
+  { label: "Kit c/ 2", unitCode: "KIT", factorToBase: 2 },
   { label: "Caixa c/ 12", unitCode: "CX", factorToBase: 12 },
   { label: "Caixa c/ 24", unitCode: "CX", factorToBase: 24 },
 ];
@@ -703,11 +709,19 @@ export function PackagingModal({
                 <input
                   id="pkg-unit-code"
                   type="text"
-                  maxLength={5}
+                  maxLength={6}
+                  list="pkg-unit-codes"
                   value={unitCode}
                   onChange={(e) => setUnitCode(e.target.value)}
                   className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 px-3 font-mono text-[12px] uppercase text-slate-800 focus:border-[#203f9f] focus:outline-none"
                 />
+                <datalist id="pkg-unit-codes">
+                  {INVENTORY_UNITS.map((unitOption) => (
+                    <option key={unitOption.value} value={unitOption.value}>
+                      {unitOption.label}
+                    </option>
+                  ))}
+                </datalist>
               </div>
               <div>
                 <label htmlFor="pkg-factor" className="block text-[11px] font-semibold text-slate-700">
