@@ -101,6 +101,8 @@ export interface PdvScreenProps {
   promotions?: Promotion[];
   bookletCustomers?: BookletCustomer[];
   storeSettings?: StoreGeneralSettings;
+  isTerminalMode?: boolean;
+  onToggleTerminalMode?: () => void;
   onRequestOpenCashier?: () => void;
   onRequestCloseCashier?: () => void;
   onFinishSale?: (payload: {
@@ -129,6 +131,8 @@ export default function PdvScreen({
   promotions = [],
   bookletCustomers = EMPTY_BOOKLET_CUSTOMERS,
   storeSettings = DEFAULT_STORE_SETTINGS,
+  isTerminalMode = false,
+  onToggleTerminalMode,
   onRequestOpenCashier,
   onRequestCloseCashier,
   onFinishSale,
@@ -328,7 +332,7 @@ export default function PdvScreen({
       scheduleFocusBarcodeInput(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPaymentModalOpen, completedSaleReceipt]);
+  }, [isPaymentModalOpen, completedSaleReceipt, isTerminalMode]);
 
   const paymentModalTitleId = useId();
   const receiptModalTitleId = useId();
@@ -884,7 +888,11 @@ export default function PdvScreen({
     parsedCurrentPaymentAmount < remainingAmount - 0.009;
 
   return (
-    <div className="mx-auto grid w-full max-w-[1320px] grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_375px]">
+    <div
+      className={`mx-auto grid w-full ${
+        isTerminalMode ? "max-w-full" : "max-w-[1320px]"
+      } grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_375px]`}
+    >
       {/* Left Area: Status Card, Scanner Banner, Search Bar & Product Grid */}
       <div className="flex flex-col gap-3">
         {/* Card 1: Cashier Status Header Card */}
@@ -931,7 +939,9 @@ export default function PdvScreen({
               <button
                 type="button"
                 onClick={() => {
-                  if (typeof document !== "undefined") {
+                  if (onToggleTerminalMode) {
+                    onToggleTerminalMode();
+                  } else if (typeof document !== "undefined") {
                     if (!document.fullscreenElement) {
                       document.documentElement
                         .requestFullscreen?.()
@@ -940,11 +950,16 @@ export default function PdvScreen({
                       document.exitFullscreen?.().catch(() => {});
                     }
                   }
+                  scheduleFocusBarcodeInput(false);
                 }}
-                className="inline-flex h-[26px] items-center gap-1.5 rounded-full bg-[#374151] px-3 text-[10px] font-semibold text-white transition-colors hover:bg-slate-700"
+                className={`inline-flex h-[26px] items-center gap-1.5 rounded-full px-3 text-[10px] font-semibold text-white transition-colors ${
+                  isTerminalMode
+                    ? "bg-[#153488] hover:bg-[#10296d]"
+                    : "bg-[#374151] hover:bg-slate-700"
+                }`}
               >
                 <ArrowsPointingOutIcon className="h-3 w-3" />
-                <span>Modo Terminal</span>
+                <span>{isTerminalMode ? "Sair Terminal" : "Modo Terminal"}</span>
                 <kbd className="rounded bg-white/20 px-1 py-0.5 text-[9px] font-bold text-white">
                   F11
                 </kbd>

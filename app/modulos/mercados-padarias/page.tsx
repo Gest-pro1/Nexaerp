@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRightStartOnRectangleIcon,
   BellIcon,
@@ -166,6 +166,9 @@ export default function MercadosPadariasPage({
   const [selectedPeriod, setSelectedPeriod] =
     useState<DashboardPeriod>("all");
   const [activeMenu, setActiveMenu] = useState<OperationMenuId>("inicio");
+  const [isTerminalMode, setIsTerminalMode] = useState(false);
+  const isTerminalModeRef = useRef(false);
+  isTerminalModeRef.current = isTerminalMode;
   const [inventorySubTab, setInventorySubTab] = useState<"produtos" | "movimentacoes">("produtos");
   const [settingsTab, setSettingsTab] = useState<"general" | "operators">("general");
   const [globalSearchQuery, setGlobalSearchQuery] = useState("");
@@ -397,6 +400,48 @@ export default function MercadosPadariasPage({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isSwitchOperatorOpen]);
+
+  const toggleTerminalMode = (forceValue?: boolean) => {
+    const next =
+      typeof forceValue === "boolean" ? forceValue : !isTerminalModeRef.current;
+
+    if (next) {
+      setActiveMenu("pdv");
+      setIsTerminalMode(true);
+      setIsNotifPopoverOpen(false);
+      setIsUserMenuOpen(false);
+      if (typeof document !== "undefined" && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+    } else {
+      setIsTerminalMode(false);
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  };
+
+  useEffect(() => {
+    const handleTerminalShortcut = (event: KeyboardEvent) => {
+      if (event.key === "F11") {
+        event.preventDefault();
+        toggleTerminalMode();
+      }
+    };
+
+    const handleFullscreenChange = () => {
+      if (typeof document !== "undefined" && !document.fullscreenElement) {
+        setIsTerminalMode(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleTerminalShortcut);
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => {
+      window.removeEventListener("keydown", handleTerminalShortcut);
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
 
   const stockAlerts = useMemo(
     () => computeStockAlerts(products, batches),
@@ -1057,10 +1102,13 @@ export default function MercadosPadariasPage({
     });
   };
 
+  const isPdvTerminalOnly = isTerminalMode && activeMenu === "pdv";
+
   return (
     <div className="flex min-h-screen w-full bg-[#f0f2f5] font-sans text-slate-900">
-      {/* Dark Royal Blue Sidebar (Identical to all 39 Figma Screenshots) */}
-      <aside className="sticky top-0 flex h-screen w-[212px] shrink-0 flex-col justify-between bg-[#153488] text-white">
+      {/* Dark Royal Blue Sidebar (Hidden in F11 PDV Terminal Mode) */}
+      {!isPdvTerminalOnly && (
+        <aside className="sticky top-0 flex h-screen w-[212px] shrink-0 flex-col justify-between bg-[#153488] text-white">
         <div>
           {/* Company Logo (/nova-logo.svg) */}
           <div className="flex items-center justify-center px-5 pt-6 pb-5">
@@ -1159,10 +1207,12 @@ export default function MercadosPadariasPage({
           </div>
         </div>
       </aside>
+      )}
 
       {/* Right Column: Top Header Bar + Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top White Header Bar */}
+        {!isPdvTerminalOnly && (
         <header className="flex h-[66px] shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
           {/* Global Search Input + Dropdown */}
           <div className="relative w-full max-w-[390px]">
@@ -1378,9 +1428,10 @@ export default function MercadosPadariasPage({
             </div>
           </div>
         </header>
+        )}
 
         {/* Main Content Area */}
-        <main className="min-w-0 flex-1 p-5 lg:p-6">
+        <main className={`min-w-0 flex-1 ${isPdvTerminalOnly ? "p-3 lg:p-4" : "p-5 lg:p-6"}`}>
           {activeMenu === "pdv" ? (
             <PdvScreen
               operatorName={currentOperator.name}
@@ -1396,8 +1447,16 @@ export default function MercadosPadariasPage({
               promotions={promotions}
               bookletCustomers={customers}
               storeSettings={storeSettings}
-              onRequestOpenCashier={() => setActiveMenu("caixa")}
-              onRequestCloseCashier={() => setActiveMenu("caixa")}
+              isTerminalMode={isPdvTerminalOnly}
+              onToggleTerminalMode={() => toggleTerminalMode()}
+              onRequestOpenCashier={() => {
+                toggleTerminalMode(false);
+                setActiveMenu("caixa");
+              }}
+              onRequestCloseCashier={() => {
+                toggleTerminalMode(false);
+                setActiveMenu("caixa");
+              }}
               onFinishSale={handleFinishPdvSale}
             />
           ) : activeMenu === "caixa" ? (

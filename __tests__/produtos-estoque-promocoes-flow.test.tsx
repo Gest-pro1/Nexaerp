@@ -657,4 +657,39 @@ describe("PDV — Foco contínuo no leitor de código de barras", () => {
       expect(pdvInput).toHaveFocus();
     });
   });
+
+  it("oculta o menu lateral e o cabeçalho no modo terminal F11 deixando somente o PDV", async () => {
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    expect(screen.getByRole("navigation", { name: "Menu de Operação" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Busca global")).toBeInTheDocument();
+
+    // Pressionar F11 oculta sidebar e header deixando somente o PDV
+    fireEvent.keyDown(window, { key: "F11", code: "F11" });
+    expect(screen.queryByRole("navigation", { name: "Menu de Operação" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Busca global")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Cupom Fiscal" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sair Terminal/i })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Código de barras ou busca de produto")).toHaveFocus();
+    });
+
+    // Pressionar F11 novamente restaura o menu e cabeçalho
+    fireEvent.keyDown(window, { key: "F11", code: "F11" });
+    expect(screen.getByRole("navigation", { name: "Menu de Operação" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Busca global")).toBeInTheDocument();
+
+    // Clicar no botão Modo Terminal também alterna o layout PDV-only
+    fireEvent.click(screen.getByRole("button", { name: /Modo Terminal/i }));
+    expect(screen.queryByRole("navigation", { name: "Menu de Operação" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Sair Terminal/i }));
+    expect(screen.getByRole("navigation", { name: "Menu de Operação" })).toBeInTheDocument();
+  });
 });
