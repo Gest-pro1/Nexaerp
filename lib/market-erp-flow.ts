@@ -170,7 +170,12 @@ export interface PersistedErpState {
   pdvSelectedPayment?: PosPaymentMethod;
 }
 
-export const ERP_STORAGE_KEY = "nexa_erp_mercados_flow_v2";
+export const ERP_STORAGE_KEY = "nexa_erp_mercados_flow_v3";
+
+const LEGACY_ERP_STORAGE_KEYS = [
+  "nexa_erp_mercados_flow_v1",
+  "nexa_erp_mercados_flow_v2",
+];
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -1245,6 +1250,10 @@ export const INITIAL_ERP_PROMOTIONS: Promotion[] = [
 export function loadPersistedErpState(): PersistedErpState | null {
   if (typeof window === "undefined") return null;
   try {
+    for (const legacyKey of LEGACY_ERP_STORAGE_KEYS) {
+      window.localStorage.removeItem(legacyKey);
+    }
+
     const raw = window.localStorage.getItem(ERP_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedErpState>;
@@ -1256,7 +1265,7 @@ export function loadPersistedErpState(): PersistedErpState | null {
       ? parsed.movements.filter(
           (m) => m && (m.type === "ENTRADA" || m.type === "SAIDA" || m.type === "AJUSTE"),
         )
-      : INITIAL_ERP_MOVEMENTS;
+      : [];
 
     const sanitizedProducts = parsed.products.map((p) => ({
       ...p,
@@ -1267,7 +1276,7 @@ export function loadPersistedErpState(): PersistedErpState | null {
       products: sanitizedProducts,
       batches: parsed.batches,
       movements: validMovements,
-      promotions: Array.isArray(parsed.promotions) ? parsed.promotions : INITIAL_ERP_PROMOTIONS,
+      promotions: Array.isArray(parsed.promotions) ? parsed.promotions : [],
       activeMenu: isValidMarketMenuId(parsed.activeMenu) ? parsed.activeMenu : undefined,
       selectedPeriod:
         parsed.selectedPeriod === "today" ||
@@ -1336,6 +1345,9 @@ export function clearPersistedErpState(): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(ERP_STORAGE_KEY);
+    for (const legacyKey of LEGACY_ERP_STORAGE_KEYS) {
+      window.localStorage.removeItem(legacyKey);
+    }
   } catch {
     // Ignore storage errors
   }

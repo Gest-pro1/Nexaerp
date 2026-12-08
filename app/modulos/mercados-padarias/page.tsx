@@ -24,6 +24,7 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import {
+  EMPTY_MARKET_DASHBOARD,
   type BestSellingProduct,
   type DashboardPeriod,
   type DashboardSale,
@@ -47,11 +48,6 @@ import {
   getProductExpiredStock,
   getProductSellableStock,
   getProductTotalStock,
-  INITIAL_ERP_BATCHES,
-  INITIAL_ERP_MOVEMENTS,
-  INITIAL_ERP_PRODUCTS,
-  INITIAL_ERP_PROMOTIONS,
-  INITIAL_ERP_SUPPLIERS,
   isPromotionCurrentlyValid,
   isValidMarketMenuId,
   loadPersistedErpState,
@@ -148,607 +144,24 @@ function getPaymentBarColor(id: PaymentMethodId): string {
   }
 }
 
-const FIGMA_DEFAULT_DASHBOARD: MarketDashboardData = {
-  metrics: {
-    revenue: 480,
-    grossProfit: 150,
-    averageProfitMargin: 23.3,
-    itemsSold: 19,
-    averageItemsPerSale: 2.7,
-    salesCount: 7,
-    bookletRevenue: 50,
-    bookletRevenuePercentage: 0,
-  },
-  paymentMethods: [
-    { id: "pix", name: "Pix Instantâneo", amount: 164, percentage: 32 },
-    { id: "credit-card", name: "Cartão de Crédito", amount: 105.2, percentage: 22 },
-    { id: "debit-card", name: "Cartão de Débito", amount: 0, percentage: 0 },
-    { id: "cash", name: "Dinheiro", amount: 10.48, percentage: 9 },
-    { id: "booklet", name: "Caderneta", amount: 210.45, percentage: 37 },
-  ],
-  bestSellingProducts: [
-    {
-      id: "prod-1",
-      name: "Arroz Branco Camil Tipo 1 5Kg",
-      category: "Mercearia",
-      quantitySold: 4,
-      revenue: 107.6,
-      estimatedProfit: 23.6,
-    },
-    {
-      id: "prod-2",
-      name: "Refrigerante Coca-Cola 2L",
-      category: "Bebidas",
-      quantitySold: 3,
-      revenue: 29.97,
-      estimatedProfit: 8.37,
-    },
-    {
-      id: "prod-3",
-      name: "Feijão Carioca Kicaldo 1Kg",
-      category: "Mercearia",
-      quantitySold: 3,
-      revenue: 25.5,
-      estimatedProfit: 6.3,
-    },
-    {
-      id: "prod-4",
-      name: "Café Torrado e Moído Pilão 500g",
-      category: "Mercearia",
-      quantitySold: 1,
-      revenue: 19.9,
-      estimatedProfit: 4.9,
-    },
-    {
-      id: "prod-5",
-      name: "Biscoito Recheado Passatempo 130g",
-      category: "Padaria & Doces",
-      quantitySold: 3,
-      revenue: 9.9,
-      estimatedProfit: 3.3,
-    },
-    {
-      id: "prod-6",
-      name: "Detergente Líquido Ypê Neutro 500ml",
-      category: "Limpeza",
-      quantitySold: 3,
-      revenue: 7.77,
-      estimatedProfit: 2.37,
-    },
-  ],
-  sales: [
-    {
-      id: "s-1",
-      code: "#VD-7129",
-      dateTime: "24/09/2026, 16:35:15",
-      operator: "João Silva (Caixa 01)",
-      itemCount: 1,
-      paymentMethod: "Crédito",
-      receiptStatus: "Autorizada",
-      total: 26.9,
-    },
-    {
-      id: "s-2",
-      code: "#VD-7467",
-      dateTime: "24/09/2026, 16:28:01",
-      operator: "João Silva (Caixa 01)",
-      itemCount: 4,
-      paymentMethod: "Crédito",
-      receiptStatus: "Autorizada",
-      total: 32.69,
-    },
-    {
-      id: "s-3",
-      code: "#VD-8227",
-      dateTime: "24/09/2026, 16:22:49",
-      operator: "João Silva (Caixa 01)",
-      itemCount: 2,
-      paymentMethod: "Dinheiro",
-      receiptStatus: "Autorizada",
-      total: 112.14,
-    },
-    {
-      id: "s-4",
-      code: "#VD-4971",
-      dateTime: "24/09/2026, 16:08:16",
-      operator: "João Silva (Caixa 01)",
-      itemCount: 1,
-      paymentMethod: "Crédito",
-      receiptStatus: "Autorizada",
-      total: 255.12,
-    },
-    {
-      id: "s-5",
-      code: "#VD-9056",
-      dateTime: "24/09/2026, 15:49:10",
-      operator: "Joana (Caixa 02)",
-      itemCount: 6,
-      paymentMethod: "Pix",
-      receiptStatus: "Autorizada",
-      total: 94.25,
-    },
-    {
-      id: "s-6",
-      code: "#VD-1046",
-      dateTime: "24/09/2026, 15:35:30",
-      operator: "Joana (Caixa 02)",
-      itemCount: 3,
-      paymentMethod: "Crédito",
-      receiptStatus: "Autorizada",
-      total: 18.19,
-    },
-    {
-      id: "s-7",
-      code: "#VD-1047",
-      dateTime: "24/09/2026, 15:21:09",
-      operator: "Joana (Caixa 02)",
-      itemCount: 7,
-      paymentMethod: "Caderneta",
-      receiptStatus: "Balcão",
-      total: 233.39,
-    },
-    {
-      id: "s-8",
-      code: "#VD-7721",
-      dateTime: "24/09/2026, 14:22:26",
-      operator: "Joana (Caixa 02)",
-      itemCount: 1,
-      paymentMethod: "Crédito",
-      receiptStatus: "Autorizada",
-      total: 245.26,
-    },
-  ],
-  totalSales: 8,
-};
-
-const FIGMA_DEFAULT_SUPPLIERS: InventorySupplier[] = [
-  {
-    id: "sup-1",
-    name: "Bebida Sul Atacado",
-    document: "98.765.432/0001-10",
-    representative: "Fernanda Lopes",
-    contact: "(51) 99123-4567",
-    email: "pedidos@bebidassul.com.br",
-    cep: "90240-000",
-    street: "Rua das Cervejarias",
-    number: "45",
-    neighborhood: "Vila Nova",
-    city: "Porto Alegre",
-    state: "RS",
-    notes: "Pedido mínimo de 10 caixas",
-  },
-  {
-    id: "sup-2",
-    name: "Distribuidora Central Alimentos",
-    document: "12.345.678/0001-90",
-    representative: "Carlos Menezes",
-    contact: "(11) 99876-5432",
-    email: "vendas@centralalimentos.com.br",
-    city: "São Paulo",
-    state: "SP",
-    notes: "Entrega semanal",
-  },
-  {
-    id: "sup-3",
-    name: "Distribuidora de Limpeza Brilho",
-    document: "45.123.789/0001-55",
-    representative: "Juliana Prado",
-    contact: "(41) 99123-4567",
-    email: "comercial@brilhodistribuidora.com",
-    city: "Curitiba",
-    state: "PR",
-    notes: "Boleto 28 dias",
-  },
-  {
-    id: "sup-4",
-    name: "Hortifruti Vale Verde",
-    document: "33.222.111/0001-42",
-    representative: "Rafael Souza",
-    contact: "(19) 99654-7788",
-    email: "contato@valeverde.com.br",
-    city: "Campinas",
-    state: "SP",
-    notes: "Repositor diário",
-  },
-];
-
-const FIGMA_DEFAULT_PRODUCTS: InventoryProduct[] = [
-  {
-    id: "prod-1",
-    code: "1001",
-    barcode: "7894900011517",
-    description: "Refrigerante Coca-Cola 2L",
-    category: "Bebidas",
-    unit: "UN",
-    unitCost: 7.2,
-    suggestedMargin: 28.4,
-    salePrice: 9.99,
-    currentStock: 27,
-    minStock: 12,
-    expirationDate: "25/01/2027",
-    supplierId: "sup-1",
-    supplierName: "Bebida Sul Atacado",
-    active: true,
-  },
-  {
-    id: "prod-2",
-    code: "1002",
-    barcode: "7891825114147",
-    description: "Leite Integral UHT Piracanjuba 1L",
-    category: "Laticínios & Frios",
-    unit: "UN",
-    unitCost: 3.3,
-    suggestedMargin: 33.9,
-    salePrice: 4.99,
-    currentStock: 20,
-    minStock: 25,
-    expirationDate: "19/12/2026",
-    supplierId: "sup-2",
-    supplierName: "Distribuidora Central Alimentos",
-    active: true,
-  },
-  {
-    id: "prod-3",
-    code: "1003",
-    barcode: "7896006711115",
-    description: "Arroz Branco Camil Tipo 1 5Kg",
-    category: "Mercearia",
-    unit: "PCT",
-    unitCost: 21.0,
-    suggestedMargin: 22.0,
-    salePrice: 26.9,
-    currentStock: 11,
-    minStock: 10,
-    expirationDate: "20/08/2027",
-    supplierId: "sup-2",
-    supplierName: "Distribuidora Central Alimentos",
-    active: true,
-  },
-  {
-    id: "prod-4",
-    code: "1004",
-    barcode: "7896005800025",
-    description: "Feijão Carioca Kicaldo 1Kg",
-    category: "Mercearia",
-    unit: "UN",
-    unitCost: 6.4,
-    suggestedMargin: 24.7,
-    salePrice: 8.5,
-    currentStock: 22,
-    minStock: 10,
-    expirationDate: "15/06/2027",
-    supplierId: "sup-2",
-    supplierName: "Distribuidora Central Alimentos",
-    active: true,
-  },
-  {
-    id: "prod-5",
-    code: "1005",
-    barcode: "7891107000504",
-    description: "Óleo de Soja Soya 900ml",
-    category: "Mercearia",
-    unit: "PCT",
-    unitCost: 5.2,
-    suggestedMargin: 20.0,
-    salePrice: 6.5,
-    currentStock: 17,
-    minStock: 8,
-    expirationDate: "10/09/2027",
-    supplierId: "sup-2",
-    supplierName: "Distribuidora Central Alimentos",
-    active: true,
-  },
-  {
-    id: "prod-6",
-    code: "1006",
-    barcode: "7896089011359",
-    description: "Café Torrado e Moído Pilão 500g",
-    category: "Mercearia",
-    unit: "CX",
-    unitCost: 15.0,
-    suggestedMargin: 24.6,
-    salePrice: 19.9,
-    currentStock: 16,
-    minStock: 10,
-    expirationDate: "30/11/2027",
-    supplierId: "sup-2",
-    supplierName: "Distribuidora Central Alimentos",
-    active: true,
-  },
-  {
-    id: "prod-7",
-    code: "1007",
-    barcode: "7891150056404",
-    description: "Sabão em Pó Omo Lavagem Perfeita 800g",
-    category: "Mercearia",
-    unit: "UN",
-    unitCost: 11.2,
-    suggestedMargin: 24.8,
-    salePrice: 14.9,
-    currentStock: 42,
-    minStock: 20,
-    expirationDate: "12/12/2027",
-    supplierId: "sup-3",
-    supplierName: "Distribuidora de Limpeza Brilho",
-    active: true,
-  },
-  {
-    id: "prod-8",
-    code: "1008",
-    barcode: "7896098900208",
-    description: "Detergente Líquido Ypê Neutro 500ml",
-    category: "Limpeza",
-    unit: "UN",
-    unitCost: 1.8,
-    suggestedMargin: 30.5,
-    salePrice: 2.59,
-    currentStock: 32,
-    minStock: 15,
-    expirationDate: "18/10/2027",
-    supplierId: "sup-3",
-    supplierName: "Distribuidora de Limpeza Brilho",
-    active: true,
-  },
-  {
-    id: "prod-9",
-    code: "1009",
-    barcode: "7891000241301",
-    description: "Biscoito Recheado Passatempo 130g",
-    category: "Padaria & Doces",
-    unit: "UN",
-    unitCost: 2.2,
-    suggestedMargin: 33.3,
-    salePrice: 3.3,
-    currentStock: 35,
-    minStock: 15,
-    expirationDate: "22/07/2027",
-    supplierId: "sup-2",
-    supplierName: "Distribuidora Central Alimentos",
-    active: true,
-  },
-  {
-    id: "prod-10",
-    code: "1010",
-    barcode: "7891024134504",
-    description: "Creme Dental Colgate Total 12 90g",
-    category: "Padaria & Doces",
-    unit: "UN",
-    unitCost: 4.1,
-    suggestedMargin: 26.8,
-    salePrice: 5.6,
-    currentStock: 35,
-    minStock: 15,
-    expirationDate: "01/11/2027",
-    supplierId: "sup-3",
-    supplierName: "Distribuidora de Limpeza Brilho",
-    active: true,
-  },
-  {
-    id: "prod-11",
-    code: "1011",
-    barcode: "7890000010119",
-    description: "Banana Prata Selecionada (Quilo)",
-    category: "Hortifruti",
-    unit: "KG",
-    unitCost: 3.8,
-    suggestedMargin: 35.6,
-    salePrice: 5.9,
-    currentStock: 40,
-    minStock: 10,
-    expirationDate: "30/11/2026",
-    supplierId: "sup-4",
-    supplierName: "Hortifruti Vale Verde",
-    active: true,
-  },
-  {
-    id: "prod-12",
-    code: "1012",
-    barcode: "7890000010126",
-    description: "Manga Tommy (Quilo)",
-    category: "Hortifruti",
-    unit: "KG",
-    unitCost: 3.8,
-    suggestedMargin: 35.6,
-    salePrice: 5.9,
-    currentStock: 30,
-    minStock: 10,
-    expirationDate: "30/11/2026",
-    supplierId: "sup-4",
-    supplierName: "Hortifruti Vale Verde",
-    active: true,
-  },
-];
-
-const FIGMA_DEFAULT_CUSTOMERS: BookletCustomer[] = [
-  {
-    id: "cust-1",
-    code: "0001",
-    name: "Dona Maria de Lourdes",
-    phone: "(83) 99123-4567",
-    cpf: "025.498.798-89",
-    rg: "12.345.678",
-    creditLimit: 500,
-    balance: 105.18,
-    dueDay: "Todo dia 15",
-    notes: "Cliente antiga",
-    createdAt: "23 de setembro de 2026",
-    entries: [
-      {
-        id: "e-1",
-        type: "purchase",
-        description: "Compra PDV #VD-1140",
-        dateTime: "23/09/2026, 14:20:00",
-        operatorName: "João Silva",
-        amount: 105.18,
-        balanceAfter: 105.18,
-      },
-    ],
-  },
-  {
-    id: "cust-2",
-    code: "0002",
-    name: "Professora Fernanda",
-    phone: "(83) 99452-3421",
-    cpf: "000.651.324-61",
-    rg: "11.548",
-    creditLimit: 800,
-    balance: 0,
-    dueDay: "Todo dia 10",
-    notes: "Miguel (filho), Vera (esposa)",
-    createdAt: "23 de setembro de 2026",
-    entries: [],
-  },
-  {
-    id: "cust-3",
-    code: "0003",
-    name: "Roberto Pedreiro",
-    phone: "(83) 99985-3578",
-    cpf: "123.215.546-11",
-    rg: "",
-    creditLimit: 600,
-    balance: 200,
-    dueDay: "Todo dia 05",
-    notes: "",
-    createdAt: "23 de setembro de 2026",
-    entries: [],
-  },
-  {
-    id: "cust-4",
-    code: "0004",
-    name: "Seu Antônio Mecânico",
-    phone: "(83) 99653-4710",
-    cpf: "412.512.136-21",
-    rg: "",
-    creditLimit: 500,
-    balance: 100,
-    dueDay: "Todo dia 15",
-    notes: "",
-    createdAt: "23 de setembro de 2026",
-    entries: [],
-  },
-  {
-    id: "cust-5",
-    code: "0005",
-    name: "Marcos (Vizinho)",
-    phone: "(83) 99032-3248",
-    cpf: "000.214.365-00",
-    rg: "",
-    creditLimit: 1000,
-    balance: 0,
-    dueDay: "Todo dia 10",
-    notes: "",
-    createdAt: "23 de setembro de 2026",
-    entries: [],
-  },
-  {
-    id: "cust-6",
-    code: "0006",
-    name: "Enéas Carneiro",
-    phone: "(83) 99325-1452",
-    cpf: "142.326.521-01",
-    rg: "",
-    creditLimit: 700,
-    balance: 200,
-    dueDay: "Todo dia 05",
-    notes: "",
-    createdAt: "23 de setembro de 2026",
-    entries: [],
-  },
-];
-
-const FIGMA_DEFAULT_CLOSINGS: CashierClosingRecord[] = [
-  {
-    id: "cl-1",
-    closedAt: "29/09/2026",
-    shiftTimeRange: "09:30 - 15:33",
-    operatorName: "João Silva",
-    terminalName: "Caixa 01",
-    initialFund: 150,
-    totalSales: 145.99,
-    expectedDrawer: 150,
-    physicalCount: 150,
-    difference: 0,
-    statusLabel: "Fechado",
-    movements: [
-      {
-        id: "mv-1",
-        type: "sale",
-        amount: 144.15,
-        reason: "Venda #000132",
-        createdAt: "13:24 - Dinheiro + 3 mais",
-      },
-      {
-        id: "mv-2",
-        type: "withdrawal",
-        amount: 70,
-        reason: "Depósito Bancário",
-        createdAt: "11:24",
-      },
-      {
-        id: "mv-3",
-        type: "supply",
-        amount: 150,
-        reason: "Cédulas",
-        createdAt: "11:24",
-      },
-    ],
-  },
-  {
-    id: "cl-2",
-    closedAt: "23/09/2026",
-    shiftTimeRange: "08:57 - 18:00",
-    operatorName: "Sílvia Mota",
-    terminalName: "Caixa 02",
-    initialFund: 230,
-    totalSales: 398.5,
-    expectedDrawer: 230,
-    physicalCount: 230,
-    difference: 0,
-    statusLabel: "Fechado",
-    movements: [],
-  },
-  {
-    id: "cl-3",
-    closedAt: "22/09/2026",
-    shiftTimeRange: "08:10 - 18:30",
-    operatorName: "João Silva",
-    terminalName: "Caixa 01",
-    initialFund: 250,
-    totalSales: 185.9,
-    expectedDrawer: 250,
-    physicalCount: 230,
-    difference: -20,
-    statusLabel: "Fechado",
-    movements: [],
-  },
-  {
-    id: "cl-4",
-    closedAt: "21/09/2026",
-    shiftTimeRange: "07:38 - 17:35",
-    operatorName: "João Silva",
-    terminalName: "Caixa 01",
-    initialFund: 180,
-    totalSales: 245.5,
-    expectedDrawer: 180,
-    physicalCount: 180,
-    difference: 0,
-    statusLabel: "Fechado",
-    movements: [],
-  },
-];
-
 export interface MercadosPadariasPageProps {
   initialData?: MarketDashboardData;
   initialProducts?: InventoryProduct[];
+  initialBatches?: StockBatch[];
+  initialMovements?: ErpStockMovement[];
+  initialPromotions?: Promotion[];
   initialSuppliers?: InventorySupplier[];
   initialCustomers?: BookletCustomer[];
 }
 
 export default function MercadosPadariasPage({
-  initialData = FIGMA_DEFAULT_DASHBOARD,
+  initialData = EMPTY_MARKET_DASHBOARD,
   initialProducts,
-  initialSuppliers = INITIAL_ERP_SUPPLIERS.length ? INITIAL_ERP_SUPPLIERS : FIGMA_DEFAULT_SUPPLIERS,
-  initialCustomers = FIGMA_DEFAULT_CUSTOMERS,
+  initialBatches,
+  initialMovements = [],
+  initialPromotions = [],
+  initialSuppliers = [],
+  initialCustomers = [],
 }: MercadosPadariasPageProps) {
   const [selectedPeriod, setSelectedPeriod] =
     useState<DashboardPeriod>("all");
@@ -788,12 +201,15 @@ export default function MercadosPadariasPage({
 
   // Shared Frontend State across Produtos -> Estoque (FEFO) -> Promoções -> PDV
   const [products, setProducts] = useState<InventoryProduct[]>(() =>
-    (initialProducts ?? INITIAL_ERP_PRODUCTS).map((p) => ({
+    (initialProducts ?? []).map((p) => ({
       ...p,
       packagings: ensureProductPackagings(p),
     })),
   );
   const [batches, setBatches] = useState<StockBatch[]>(() => {
+    if (initialBatches) {
+      return initialBatches;
+    }
     if (initialProducts) {
       return initialProducts
         .filter((p) => p.currentStock > 0)
@@ -809,14 +225,10 @@ export default function MercadosPadariasPage({
           receivedAt: new Date().toISOString(),
         }));
     }
-    return INITIAL_ERP_BATCHES;
+    return [];
   });
-  const [movements, setMovements] = useState<ErpStockMovement[]>(() =>
-    initialProducts ? [] : INITIAL_ERP_MOVEMENTS,
-  );
-  const [promotions, setPromotions] = useState<Promotion[]>(() =>
-    initialProducts ? [] : INITIAL_ERP_PROMOTIONS,
-  );
+  const [movements, setMovements] = useState<ErpStockMovement[]>(initialMovements);
+  const [promotions, setPromotions] = useState<Promotion[]>(initialPromotions);
   const [hasHydratedStorage, setHasHydratedStorage] = useState(false);
 
   // Modais rápidos disparados por EAN desconhecido na Entrada por Bip
@@ -827,19 +239,17 @@ export default function MercadosPadariasPage({
     useState<InventorySupplier[]>(initialSuppliers);
   const [customers, setCustomers] =
     useState<BookletCustomer[]>(initialCustomers);
-  const [isCashierOpen, setIsCashierOpen] = useState(true);
-  const [cashierInitialFund, setCashierInitialFund] = useState(100);
-  const [cashierOpenedAtTime, setCashierOpenedAtTime] = useState("13:36:05 (05/03/2026)");
+  const [isCashierOpen, setIsCashierOpen] = useState(false);
+  const [cashierInitialFund, setCashierInitialFund] = useState(0);
+  const [cashierOpenedAtTime, setCashierOpenedAtTime] = useState("");
   const [cashierMovements, setCashierMovements] = useState<CashierMovement[]>([]);
-  const [cashierClosings, setCashierClosings] = useState<CashierClosingRecord[]>(
-    FIGMA_DEFAULT_CLOSINGS,
-  );
+  const [cashierClosings, setCashierClosings] = useState<CashierClosingRecord[]>([]);
   const [shiftSales, setShiftSales] = useState<ShiftSalesSummary>({
-    cashSales: 100,
-    pixSales: 245.6,
-    cardSales: 55,
-    bookletSales: 250,
-    salesCount: 6,
+    cashSales: 0,
+    pixSales: 0,
+    cardSales: 0,
+    bookletSales: 0,
+    salesCount: 0,
   });
 
   // Active PDV sale in progress (persists across F5)
@@ -1401,34 +811,29 @@ export default function MercadosPadariasPage({
 
   const handleConfirmResetDemo = () => {
     clearPersistedErpState();
-    setProducts(
-      INITIAL_ERP_PRODUCTS.map((p) => ({
-        ...p,
-        packagings: ensureProductPackagings(p),
-      })),
-    );
-    setBatches(INITIAL_ERP_BATCHES);
-    setMovements(INITIAL_ERP_MOVEMENTS);
-    setPromotions(INITIAL_ERP_PROMOTIONS);
-    setSuppliers(INITIAL_ERP_SUPPLIERS);
-    setCustomers(FIGMA_DEFAULT_CUSTOMERS);
+    setProducts([]);
+    setBatches([]);
+    setMovements([]);
+    setPromotions([]);
+    setSuppliers([]);
+    setCustomers([]);
     setStoreSettings(DEFAULT_STORE_SETTINGS);
     setOperators(DEFAULT_OPERATORS);
     setCurrentOperator(DEFAULT_OPERATORS[1]);
-    setIsCashierOpen(true);
-    setCashierInitialFund(100);
-    setCashierOpenedAtTime("13:36:05 (05/03/2026)");
+    setIsCashierOpen(false);
+    setCashierInitialFund(0);
+    setCashierOpenedAtTime("");
     setCashierMovements([]);
-    setCashierClosings(FIGMA_DEFAULT_CLOSINGS);
+    setCashierClosings([]);
     setShiftSales({
-      cashSales: 100,
-      pixSales: 245.6,
-      cardSales: 55,
-      bookletSales: 250,
-      salesCount: 6,
+      cashSales: 0,
+      pixSales: 0,
+      cardSales: 0,
+      bookletSales: 0,
+      salesCount: 0,
     });
-    setRecordedSales(initialData.sales);
-    setBestSellers(initialData.bestSellingProducts);
+    setRecordedSales([]);
+    setBestSellers([]);
     setPdvCart([]);
     setPdvSelectedPayment("cash");
     setInventorySubTab("produtos");
@@ -1966,7 +1371,7 @@ export default function MercadosPadariasPage({
                     }}
                     className="block w-full px-4 py-2 text-left font-semibold text-rose-600 hover:bg-rose-50"
                   >
-                    Restaurar dados iniciais
+                    Zerar dados do módulo
                   </button>
                 </div>
               )}
@@ -1981,6 +1386,8 @@ export default function MercadosPadariasPage({
               operatorName={currentOperator.name}
               terminalName={storeSettings.terminalName}
               isCashierOpen={isCashierOpen}
+              cashierInitialFund={cashierInitialFund}
+              cashierOpenedAtTime={cashierOpenedAtTime}
               catalog={posCatalog}
               cart={pdvCart}
               onCartChange={setPdvCart}
@@ -2504,7 +1911,7 @@ export default function MercadosPadariasPage({
         onRemovePackaging={handleRemovePackaging}
       />
 
-      {/* Modal de Confirmação: Restaurar Dados Iniciais */}
+      {/* Modal de Confirmação: Zerar Dados do Módulo */}
       {isResetConfirmOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
@@ -2513,16 +1920,16 @@ export default function MercadosPadariasPage({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Restaurar dados iniciais"
+            aria-label="Zerar dados do módulo"
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-[400px] rounded-[14px] bg-white p-6 shadow-2xl"
           >
             <h2 className="text-[16px] font-bold text-slate-900">
-              Restaurar dados iniciais
+              Zerar dados do módulo
             </h2>
             <p className="mt-2 text-[12px] text-slate-600">
-              Isso limpará as alterações locais de Produtos, Lotes FEFO, Movimentações e Promoções,
-              restaurando o estado inicial de demonstração. Deseja continuar?
+              Isso limpará todos os Produtos, Lotes, Movimentações, Promoções, Fornecedores, Clientes,
+              Caixa e Vendas armazenados localmente no navegador. Deseja continuar?
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -2537,7 +1944,7 @@ export default function MercadosPadariasPage({
                 onClick={handleConfirmResetDemo}
                 className="h-[34px] rounded-[8px] bg-rose-600 px-4 text-[12px] font-semibold text-white hover:bg-rose-700"
               >
-                Confirmar Restauração
+                Confirmar Limpeza
               </button>
             </div>
           </div>

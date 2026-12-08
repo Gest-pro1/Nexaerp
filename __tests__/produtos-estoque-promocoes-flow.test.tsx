@@ -15,6 +15,7 @@ import {
   getProductSellableStock,
   INITIAL_ERP_BATCHES,
   INITIAL_ERP_PRODUCTS,
+  INITIAL_ERP_PROMOTIONS,
   sortBatchesFEFO,
   type Promotion,
   type StockBatch,
@@ -157,8 +158,44 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
     window.localStorage.clear();
   });
 
-  it("executa o fluxo completo: cadastra embalagem/produto, dá entrada por bip contínua, cria promoção e vende caixa no PDV gerando saída auditável", () => {
+  it("inicia o módulo mercado completamente zerado e limpa caches legados no carregamento", () => {
+    window.localStorage.setItem(
+      "nexa_erp_mercados_flow_v2",
+      JSON.stringify({
+        products: INITIAL_ERP_PRODUCTS,
+        batches: INITIAL_ERP_BATCHES,
+      }),
+    );
+
     render(<MercadosPadariasPage />);
+
+    expect(window.localStorage.getItem("nexa_erp_mercados_flow_v2")).toBeNull();
+    expect(screen.getByText("0 vendas no período")).toBeInTheDocument();
+    expect(screen.queryByText("#VD-7129")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    expect(screen.getByText("Caixa Fechado")).toBeInTheDocument();
+    expect(screen.getByText("Fundo: R$ 0,00")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Nenhum produto cadastrado no PDV/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    expect(screen.getByText("Produtos por Categorias (0)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Movimentações \(0\)/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Fornecedores" }));
+    expect(screen.getByText("Nenhum fornecedor cadastrado.")).toBeInTheDocument();
+  });
+
+  it("executa o fluxo completo: cadastra embalagem/produto, dá entrada por bip contínua, cria promoção e vende caixa no PDV gerando saída auditável", () => {
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+        initialPromotions={INITIAL_ERP_PROMOTIONS}
+      />,
+    );
 
     // 1. Vai para Produtos e abre Novo Produto
     fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
@@ -217,7 +254,7 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
     const payDialog = screen.getByRole("dialog", { name: "Pagamento da Venda" });
     fireEvent.click(within(payDialog).getByRole("button", { name: /Pix\s*F7/i }));
     fireEvent.click(within(payDialog).getByRole("button", { name: /Concluir Venda/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Fechar/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Nova Venda \(Esc\)/i }));
 
     // 5. Confirma em Estoque -> Movimentações que a venda PDV registrou uma Saída auditável
     fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
@@ -228,7 +265,33 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
   it("preserva aba ativa, sub-aba e carrinho do PDV após F5 (recarregamento da página)", () => {
     const firstRender = render(<MercadosPadariasPage />);
 
-    // Cria promoção e adiciona caixa no PDV mantendo a venda em andamento
+    // 1. Parte do módulo zerado: cadastra produto em Produtos
+    fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
+    fireEvent.click(screen.getByRole("button", { name: /Novo Produto/i }));
+    const prodDialog = screen.getByRole("dialog", { name: "Novo Produto" });
+    fireEvent.change(within(prodDialog).getByLabelText(/Nome do Produto \*/i), {
+      target: { value: "Produto F5 Teste" },
+    });
+    fireEvent.change(within(prodDialog).getByLabelText(/Código \/ SKU \*/i), {
+      target: { value: "2001" },
+    });
+    fireEvent.change(within(prodDialog).getByLabelText(/Código de Barras da Unidade Base/i), {
+      target: { value: "7899999000111" },
+    });
+    fireEvent.click(within(prodDialog).getByRole("button", { name: "Cadastrar Produto" }));
+
+    // 2. Dá entrada em Estoque por Bip para liberar venda no PDV
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Entrada por Bip/i }));
+    const bipDialog = screen.getByRole("dialog", { name: /Entrada de Estoque por Bip/i });
+    const eanInput = within(bipDialog).getByLabelText(/Leitor de Código de Barras/i);
+    fireEvent.change(eanInput, { target: { value: "7899999000111" } });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+    fireEvent.change(eanInput, { target: { value: "7899999000111" } });
+    fireEvent.click(within(bipDialog).getByRole("button", { name: "Ler Bip" }));
+    fireEvent.click(within(bipDialog).getByRole("button", { name: /Confirmar Entrada/i }));
+
+    // 3. Cria promoção no fluxo zerado
     fireEvent.click(screen.getByRole("button", { name: /^Promoções/i }));
     fireEvent.click(screen.getByRole("button", { name: /Nova Promoção/i }));
     const promoDialog = screen.getByRole("dialog", { name: "Nova Promoção" });
@@ -237,19 +300,20 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
     });
     fireEvent.click(within(promoDialog).getByRole("button", { name: "Criar Promoção" }));
 
+    // 4. Lança item no PDV mantendo venda em aberto
     fireEvent.click(screen.getByRole("button", { name: "PDV" }));
     const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
-    fireEvent.change(pdvInput, { target: { value: "17896098900205" } });
+    fireEvent.change(pdvInput, { target: { value: "7899999000111" } });
     fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
-    expect(screen.getByText("24 Itens")).toBeInTheDocument();
+    expect(screen.getByText("1 Item")).toBeInTheDocument();
 
-    // Simula F5 desmontando e montando novamente o módulo
+    // 5. Simula F5 desmontando e montando novamente o módulo
     firstRender.unmount();
 
     const secondRender = render(<MercadosPadariasPage />);
     expect(screen.getByRole("heading", { name: "Cupom Fiscal" })).toBeInTheDocument();
-    expect(screen.getByText("24 Itens")).toBeInTheDocument();
-    expect(screen.getAllByText("R$ 48,96").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("1 Item")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Produto F5 Teste" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Promoções/i }));
     expect(screen.getByText("Oferta Persistida F5")).toBeInTheDocument();
@@ -345,7 +409,12 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
     vi.useFakeTimers();
     const { oscillators } = installMockAudioContext();
 
-    render(<MercadosPadariasPage />);
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "PDV" }));
 
     const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
@@ -396,7 +465,12 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
     vi.useFakeTimers();
     const { oscillators } = installMockAudioContext();
 
-    render(<MercadosPadariasPage />);
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "PDV" }));
 
     const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
@@ -419,7 +493,12 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
   });
 
   it("não exibe formas de pagamento no Cupom Fiscal e mostra apenas ao clicar em Finalizar Venda", () => {
-    render(<MercadosPadariasPage />);
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "PDV" }));
 
     // Carrinho vazio: não deve exibir bloco de FORMA DE PAGAMENTO no Cupom Fiscal

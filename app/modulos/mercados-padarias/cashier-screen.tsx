@@ -108,7 +108,7 @@ export default function CashierScreen({
   shiftSales: controlledShiftSales,
   initialClosings = [],
   initialMovements = [],
-  initialOpenedAtTime = "13:36:05 (05/03/2026)",
+  initialOpenedAtTime = "",
   initialPendingPreviousShift = false,
   onShiftStatusChange,
   onCashierStateChange,

@@ -89,6 +89,8 @@ export interface PdvScreenProps {
   operatorName?: string;
   terminalName?: string;
   isCashierOpen?: boolean;
+  cashierInitialFund?: number;
+  cashierOpenedAtTime?: string;
   initialCatalog?: PosProduct[];
   catalog?: PosProduct[];
   initialCart?: PosCartItem[];
@@ -115,6 +117,8 @@ export default function PdvScreen({
   operatorName = "João",
   terminalName = "Caixa 01",
   isCashierOpen = true,
+  cashierInitialFund = 0,
+  cashierOpenedAtTime = "",
   initialCatalog = [],
   catalog: controlledCatalog,
   initialCart = EMPTY_POS_CART,
@@ -816,10 +820,14 @@ export default function PdvScreen({
                 {isCashierOpen ? "Caixa Aberto Hoje" : "Caixa Fechado"}
               </strong>
               <span>•</span>
-              <span>Aberto às 07:55 ({operatorName})</span>
+              <span>
+                {isCashierOpen
+                  ? `${cashierOpenedAtTime ? `Aberto às ${cashierOpenedAtTime}` : "Turno ativo"} (${operatorName})`
+                  : `Operador: ${operatorName}`}
+              </span>
               <span>•</span>
               <strong className="font-semibold text-slate-800">
-                Fundo: R$ 100,00
+                Fundo: {formatCurrency(isCashierOpen ? cashierInitialFund : 0)}
               </strong>
             </div>
 
@@ -1020,7 +1028,14 @@ export default function PdvScreen({
 
         {/* Product Grid (3 Columns - Multi-Embalagens + Promoções + Trava de Estoque) */}
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredProducts.map((product) => {
+          {filteredProducts.length === 0 ? (
+            <div className="col-span-full rounded-[10px] border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-[12px] text-slate-500">
+              {activeCatalog.length === 0
+                ? "Nenhum produto cadastrado no PDV. Cadastre itens em Produtos para iniciar as vendas."
+                : "Nenhum produto encontrado para a busca."}
+            </div>
+          ) : (
+            filteredProducts.map((product) => {
             const invProd = toInventoryLike(product);
             const activePromo = getActivePromotionForProduct(invProd, promotions);
             const regularPrice = product.regularUnitPrice ?? product.unitPrice;
@@ -1115,7 +1130,8 @@ export default function PdvScreen({
                 </div>
               </div>
             );
-          })}
+          })
+          )}
         </section>
       </div>
 
