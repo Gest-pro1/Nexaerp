@@ -277,7 +277,7 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
   });
 });
 
-describe("PDV — Bipe Web Audio e Notificação de Produto por 5s", () => {
+describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finalizar", () => {
   const originalAudioContext = window.AudioContext;
 
   beforeEach(() => {
@@ -341,7 +341,7 @@ describe("PDV — Bipe Web Audio e Notificação de Produto por 5s", () => {
     return { oscillators };
   }
 
-  it("toca bipe de scanner ao bipar produto e mantém cada notificação visível por ~5s", () => {
+  it("toca bipe ao bipar, substitui imediatamente a notificação anterior e oculta após 2s", () => {
     vi.useFakeTimers();
     const { oscillators } = installMockAudioContext();
 
@@ -354,6 +354,7 @@ describe("PDV — Bipe Web Audio e Notificação de Produto por 5s", () => {
     fireEvent.change(pdvInput, { target: { value: "111111" } });
     fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
 
+    expect(PDV_NOTIFICATION_DURATION_MS).toBe(2000);
     expect(oscillators).toHaveLength(1);
     expect(oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(1250, 1.0);
     expect(oscillators[0].start).toHaveBeenCalledTimes(1);
@@ -363,41 +364,35 @@ describe("PDV — Bipe Web Audio e Notificação de Produto por 5s", () => {
     expect(screen.getByText("+ 1x Água Mineral 500ml")).toBeInTheDocument();
     expect(screen.getByText("ÚLTIMO ITEM BIPADO")).toBeInTheDocument();
 
-    // Avança 2s e bipa segundo produto (EAN 7894900011517 -> Refrigerante Coca-Cola Lata 350ml)
+    // Avança 1s e bipa o segundo produto: a notificação anterior deve sair e entrar a próxima
     act(() => {
-      vi.advanceTimersByTime(2000);
+      vi.advanceTimersByTime(1000);
     });
     fireEvent.change(pdvInput, { target: { value: "7894900011517" } });
     fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
 
     expect(oscillators).toHaveLength(2);
     expect(oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(1250, 1.0);
-
-    // Em t = 4500ms (2s + 2.5s), ambas as notificações continuam visíveis
-    act(() => {
-      vi.advanceTimersByTime(2500);
-    });
-    expect(screen.getAllByTestId("pdv-product-notification")).toHaveLength(2);
-    expect(screen.getByText("+ 1x Água Mineral 500ml")).toBeInTheDocument();
-    expect(screen.getByText("+ 1x Refrigerante Coca-Cola Lata 350ml")).toBeInTheDocument();
-
-    // Em t = 5100ms, apenas a primeira notificação (5s) desapareceu; a segunda ainda resta ~1.9s
-    act(() => {
-      vi.advanceTimersByTime(600);
-    });
+    expect(screen.getAllByTestId("pdv-product-notification")).toHaveLength(1);
     expect(screen.queryByText("+ 1x Água Mineral 500ml")).not.toBeInTheDocument();
     expect(screen.getByText("+ 1x Refrigerante Coca-Cola Lata 350ml")).toBeInTheDocument();
-    expect(screen.getByText("ÚLTIMO ITEM BIPADO")).toBeInTheDocument();
 
-    // Em t = 7100ms, a segunda notificação também expira e Card 2 volta a AGUARDANDO LEITURA
+    // Com 1900ms após o 2º bip, a notificação do 2º produto continua visível
     act(() => {
-      vi.advanceTimersByTime(PDV_NOTIFICATION_DURATION_MS - 3000);
+      vi.advanceTimersByTime(PDV_NOTIFICATION_DURATION_MS - 100);
+    });
+    expect(screen.getAllByTestId("pdv-product-notification")).toHaveLength(1);
+    expect(screen.getByText("+ 1x Refrigerante Coca-Cola Lata 350ml")).toBeInTheDocument();
+
+    // Passando de 2000ms do 2º bip, a notificação sai e Card 2 volta a AGUARDANDO LEITURA
+    act(() => {
+      vi.advanceTimersByTime(200);
     });
     expect(screen.queryAllByTestId("pdv-product-notification")).toHaveLength(0);
     expect(screen.getByText("AGUARDANDO LEITURA")).toBeInTheDocument();
   });
 
-  it("toca bipe de erro em código desconhecido e oculta o alerta após 5s", () => {
+  it("toca bipe de erro em código desconhecido e oculta o alerta após 2s", () => {
     vi.useFakeTimers();
     const { oscillators } = installMockAudioContext();
 
@@ -421,5 +416,30 @@ describe("PDV — Bipe Web Audio e Notificação de Produto por 5s", () => {
       vi.advanceTimersByTime(200);
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("não exibe formas de pagamento no Cupom Fiscal e mostra apenas ao clicar em Finalizar Venda", () => {
+    render(<MercadosPadariasPage />);
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+
+    // Carrinho vazio: não deve exibir bloco de FORMA DE PAGAMENTO no Cupom Fiscal
+    expect(screen.queryByText("FORMA DE PAGAMENTO")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Dinheiro\s*F6/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Pix\s*F7/i })).not.toBeInTheDocument();
+
+    // Lança um item e verifica novamente antes de finalizar
+    const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
+    fireEvent.change(pdvInput, { target: { value: "111111" } });
+    fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
+    expect(screen.queryByText("FORMA DE PAGAMENTO")).not.toBeInTheDocument();
+
+    // Somente ao clicar em Finalizar Venda (F5) as formas de pagamento aparecem no modal
+    fireEvent.click(screen.getByRole("button", { name: /Finalizar Venda \(F5\)/i }));
+    const payDialog = screen.getByRole("dialog", { name: "Pagamento da Venda" });
+    expect(within(payDialog).getByRole("button", { name: /Dinheiro\s*F6/i })).toBeInTheDocument();
+    expect(within(payDialog).getByRole("button", { name: /Pix\s*F7/i })).toBeInTheDocument();
+    expect(within(payDialog).getByRole("button", { name: /Crédito\s*F8/i })).toBeInTheDocument();
+    expect(within(payDialog).getByRole("button", { name: /Débito\s*F9/i })).toBeInTheDocument();
+    expect(within(payDialog).getByRole("button", { name: /Caderneta\s*F10/i })).toBeInTheDocument();
   });
 });

@@ -68,7 +68,7 @@ export function formatPosPaymentMethod(method: PosPaymentMethod): string {
   return POS_PAYMENT_LABELS[method] ?? method;
 }
 
-export const PDV_NOTIFICATION_DURATION_MS = 5000;
+export const PDV_NOTIFICATION_DURATION_MS = 2000;
 
 export type PdvBeepKind = "scan" | "error";
 

@@ -85,18 +85,6 @@ const MODAL_PAYMENT_OPTIONS: {
   { id: "booklet", label: "Caderneta", shortcut: "F10", icon: BookOpenIcon },
 ];
 
-const FOOTER_PAYMENT_OPTIONS: {
-  id: PosPaymentMethod;
-  label: string;
-  shortcut: string;
-  icon: typeof BanknotesIcon;
-}[] = [
-  { id: "cash", label: "Dinheiro", shortcut: "F6", icon: CurrencyDollarIcon },
-  { id: "pix", label: "Pix", shortcut: "F7", icon: QrCodeIcon },
-  { id: "credit", label: "Crédito", shortcut: "F8", icon: CreditCardIcon },
-  { id: "booklet", label: "Caderneta", shortcut: "F9", icon: BookOpenIcon },
-];
-
 export interface PdvScreenProps {
   operatorName?: string;
   terminalName?: string;
@@ -168,24 +156,22 @@ export default function PdvScreen({
     label?: string;
     barcode?: string;
   } | null>(null);
-  const [productNotifications, setProductNotifications] = useState<
-    PdvProductNotification[]
-  >([]);
+  const [productNotification, setProductNotification] =
+    useState<PdvProductNotification | null>(null);
 
   const notificationSeqRef = useRef(0);
-  const notificationTimersRef = useRef<
-    Map<string, ReturnType<typeof setTimeout>>
-  >(new Map());
+  const notificationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const lastScannedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const notifTimers = notificationTimersRef.current;
     return () => {
-      for (const timer of notifTimers.values()) {
-        clearTimeout(timer);
+      if (notificationTimerRef.current) {
+        clearTimeout(notificationTimerRef.current);
+        notificationTimerRef.current = null;
       }
-      notifTimers.clear();
       if (lastScannedTimerRef.current) {
         clearTimeout(lastScannedTimerRef.current);
         lastScannedTimerRef.current = null;
@@ -197,42 +183,29 @@ export default function PdvScreen({
     };
   }, []);
 
-  const dismissProductNotification = (id: string) => {
-    const existingTimer = notificationTimersRef.current.get(id);
-    if (existingTimer) {
-      clearTimeout(existingTimer);
-      notificationTimersRef.current.delete(id);
+  const dismissProductNotification = () => {
+    if (notificationTimerRef.current) {
+      clearTimeout(notificationTimerRef.current);
+      notificationTimerRef.current = null;
     }
-    setProductNotifications((current) =>
-      current.filter((item) => item.id !== id),
-    );
+    setProductNotification(null);
   };
 
   const pushProductNotification = (
     item: Omit<PdvProductNotification, "id">,
   ) => {
+    if (notificationTimerRef.current) {
+      clearTimeout(notificationTimerRef.current);
+      notificationTimerRef.current = null;
+    }
+
     const id = `pdv-notif-${Date.now()}-${++notificationSeqRef.current}`;
+    setProductNotification({ ...item, id });
 
-    setProductNotifications((current) => {
-      const next = [...current, { ...item, id }];
-      if (next.length > 4) {
-        const evicted = next.slice(0, next.length - 4);
-        for (const oldItem of evicted) {
-          const oldTimer = notificationTimersRef.current.get(oldItem.id);
-          if (oldTimer) {
-            clearTimeout(oldTimer);
-            notificationTimersRef.current.delete(oldItem.id);
-          }
-        }
-        return next.slice(-4);
-      }
-      return next;
-    });
-
-    const timer = setTimeout(() => {
-      dismissProductNotification(id);
+    notificationTimerRef.current = setTimeout(() => {
+      setProductNotification(null);
+      notificationTimerRef.current = null;
     }, PDV_NOTIFICATION_DURATION_MS);
-    notificationTimersRef.current.set(id, timer);
   };
 
   const showScannerFeedback = (
@@ -545,6 +518,7 @@ export default function PdvScreen({
         .filter((item) => item.quantity > 0),
     );
     clearLastScannedWithTimer();
+    dismissProductNotification();
   };
 
   const handleBarcodeOrSearchEnter = (rawQuery: string) => {
@@ -768,11 +742,7 @@ export default function PdvScreen({
 
     setCart([]);
     clearLastScannedWithTimer();
-    for (const timer of notificationTimersRef.current.values()) {
-      clearTimeout(timer);
-    }
-    notificationTimersRef.current.clear();
-    setProductNotifications([]);
+    dismissProductNotification();
     setIsPaymentModalOpen(false);
     setLaunchedPayments([]);
     setCompletedSaleReceipt(completedSale);
@@ -801,23 +771,18 @@ export default function PdvScreen({
       if (event.key === "F6") {
         event.preventDefault();
         if (isPaymentModalOpen) handleSelectMethodInsideModal("cash");
-        else setSelectedPayment("cash");
       } else if (event.key === "F7") {
         event.preventDefault();
         if (isPaymentModalOpen) handleSelectMethodInsideModal("pix");
-        else setSelectedPayment("pix");
       } else if (event.key === "F8") {
         event.preventDefault();
         if (isPaymentModalOpen) handleSelectMethodInsideModal("credit");
-        else setSelectedPayment("credit");
       } else if (event.key === "F9") {
         event.preventDefault();
         if (isPaymentModalOpen) handleSelectMethodInsideModal("debit");
-        else setSelectedPayment("booklet");
       } else if (event.key === "F10") {
         event.preventDefault();
         if (isPaymentModalOpen) handleSelectMethodInsideModal("booklet");
-        else setSelectedPayment("booklet");
       } else if (event.key === "F5") {
         event.preventDefault();
         if (!isPaymentModalOpen && cart.length > 0) {
@@ -899,30 +864,26 @@ export default function PdvScreen({
             </div>
           </div>
 
-          {productNotifications.length > 0 && (
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              {productNotifications.map((notif) => (
-                <div
-                  key={notif.id}
-                  role="status"
-                  aria-live="polite"
-                  data-testid="pdv-product-notification"
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#008f58] py-1 pl-3 pr-2 text-[11px] font-semibold text-white shadow-xs"
-                >
-                  <CheckCircleIcon className="h-4 w-4 shrink-0" />
-                  <span>
-                    + {notif.quantity}x {notif.productName}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Fechar notificação"
-                    onClick={() => dismissProductNotification(notif.id)}
-                    className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/20 hover:text-white"
-                  >
-                    <XMarkIcon className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+          {productNotification && (
+            <div
+              key={productNotification.id}
+              role="status"
+              aria-live="polite"
+              data-testid="pdv-product-notification"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#008f58] py-1 pl-3 pr-2 text-[11px] font-semibold text-white shadow-xs"
+            >
+              <CheckCircleIcon className="h-4 w-4 shrink-0" />
+              <span>
+                + {productNotification.quantity}x {productNotification.productName}
+              </span>
+              <button
+                type="button"
+                aria-label="Fechar notificação"
+                onClick={dismissProductNotification}
+                className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+              >
+                <XMarkIcon className="h-3 w-3" />
+              </button>
             </div>
           )}
         </section>
@@ -1281,41 +1242,6 @@ export default function PdvScreen({
             <p className="mt-1 text-[10px] font-medium text-slate-400">
               Baixa automática FEFO: -{totalItems} unid. base válidas
             </p>
-          )}
-
-          {cart.length === 0 && (
-            <div className="mt-4">
-              <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                FORMA DE PAGAMENTO
-              </p>
-              <div className="grid grid-cols-4 gap-2">
-                {FOOTER_PAYMENT_OPTIONS.map((option) => {
-                  const Icon = option.icon;
-                  const isSelected = selectedPayment === option.id;
-
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      onClick={() => setSelectedPayment(option.id)}
-                      className={`relative flex h-[52px] flex-col items-center justify-center rounded-[8px] border px-1 text-center transition-colors ${
-                        isSelected
-                          ? "border-[#153488] bg-blue-50/50 text-[#153488]"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                      }`}
-                    >
-                      <span className="absolute right-1.5 top-1 text-[8px] font-semibold text-slate-400">
-                        {option.shortcut}
-                      </span>
-                      <Icon className="mb-1 h-4 w-4 text-[#153488]" />
-                      <span className="text-[10px] font-semibold leading-tight text-[#153488]">
-                        {option.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
           )}
 
           <button
