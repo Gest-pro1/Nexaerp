@@ -67,3 +67,78 @@ export const POS_PAYMENT_LABELS: Record<PosPaymentMethod, string> = {
 export function formatPosPaymentMethod(method: PosPaymentMethod): string {
   return POS_PAYMENT_LABELS[method] ?? method;
 }
+
+export const PDV_NOTIFICATION_DURATION_MS = 5000;
+
+export type PdvBeepKind = "scan" | "error";
+
+let cachedAudioContextEntry: {
+  ctor: typeof AudioContext;
+  ctx: AudioContext;
+} | null = null;
+
+/**
+ * Toca um bipe sintetizado via Web Audio API sem depender de arquivos externos.
+ * Retorna false de forma segura quando AudioContext não está disponível (ex.: SSR/jsdom).
+ */
+export function playPdvBeep(kind: PdvBeepKind = "scan"): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+
+  try {
+    const win = window as Window & {
+      AudioContext?: typeof AudioContext;
+      webkitAudioContext?: typeof AudioContext;
+    };
+    const AudioCtxCtor = win.AudioContext ?? win.webkitAudioContext;
+    if (!AudioCtxCtor) {
+      return false;
+    }
+
+    if (
+      !cachedAudioContextEntry ||
+      cachedAudioContextEntry.ctor !== AudioCtxCtor ||
+      cachedAudioContextEntry.ctx.state === "closed"
+    ) {
+      cachedAudioContextEntry = {
+        ctor: AudioCtxCtor,
+        ctx: new AudioCtxCtor(),
+      };
+    }
+
+    const { ctx } = cachedAudioContextEntry;
+    if (ctx.state === "suspended") {
+      void ctx.resume?.().catch?.(() => {});
+    }
+
+    const now = ctx.currentTime ?? 0;
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    oscillator.connect(gain);
+    gain.connect(ctx.destination);
+
+    if (kind === "error") {
+      oscillator.type = "triangle";
+      oscillator.frequency.setValueAtTime(260, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      oscillator.start(now);
+      oscillator.stop(now + 0.225);
+    } else {
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(1250, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      oscillator.start(now);
+      oscillator.stop(now + 0.115);
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowsPointingOutIcon,
   ArrowPathIcon,
@@ -28,6 +28,8 @@ import {
 import {
   EMPTY_POS_CART,
   formatPosPaymentMethod,
+  PDV_NOTIFICATION_DURATION_MS,
+  playPdvBeep,
   type PosCartItem,
   type PosCompletedSale,
   type PosPaymentLaunch,
@@ -55,6 +57,16 @@ const brlFormatter = new Intl.NumberFormat("pt-BR", {
   style: "currency",
   currency: "BRL",
 });
+
+type PdvProductNotification = {
+  id: string;
+  productName: string;
+  quantity: number;
+  unit: string;
+  label?: string;
+  barcode: string;
+  totalPrice: number;
+};
 
 function formatCurrency(value: number): string {
   return brlFormatter.format(value);
@@ -156,6 +168,99 @@ export default function PdvScreen({
     label?: string;
     barcode?: string;
   } | null>(null);
+  const [productNotifications, setProductNotifications] = useState<
+    PdvProductNotification[]
+  >([]);
+
+  const notificationSeqRef = useRef(0);
+  const notificationTimersRef = useRef<
+    Map<string, ReturnType<typeof setTimeout>>
+  >(new Map());
+  const lastScannedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const notifTimers = notificationTimersRef.current;
+    return () => {
+      for (const timer of notifTimers.values()) {
+        clearTimeout(timer);
+      }
+      notifTimers.clear();
+      if (lastScannedTimerRef.current) {
+        clearTimeout(lastScannedTimerRef.current);
+        lastScannedTimerRef.current = null;
+      }
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const dismissProductNotification = (id: string) => {
+    const existingTimer = notificationTimersRef.current.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      notificationTimersRef.current.delete(id);
+    }
+    setProductNotifications((current) =>
+      current.filter((item) => item.id !== id),
+    );
+  };
+
+  const pushProductNotification = (
+    item: Omit<PdvProductNotification, "id">,
+  ) => {
+    const id = `pdv-notif-${Date.now()}-${++notificationSeqRef.current}`;
+
+    setProductNotifications((current) => {
+      const next = [...current, { ...item, id }];
+      if (next.length > 4) {
+        const evicted = next.slice(0, next.length - 4);
+        for (const oldItem of evicted) {
+          const oldTimer = notificationTimersRef.current.get(oldItem.id);
+          if (oldTimer) {
+            clearTimeout(oldTimer);
+            notificationTimersRef.current.delete(oldItem.id);
+          }
+        }
+        return next.slice(-4);
+      }
+      return next;
+    });
+
+    const timer = setTimeout(() => {
+      dismissProductNotification(id);
+    }, PDV_NOTIFICATION_DURATION_MS);
+    notificationTimersRef.current.set(id, timer);
+  };
+
+  const showScannerFeedback = (
+    feedback: { type: "error" | "success"; message: string } | null,
+  ) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setScannerFeedback(feedback);
+    if (feedback) {
+      if (feedback.type === "error") {
+        playPdvBeep("error");
+      }
+      feedbackTimerRef.current = setTimeout(() => {
+        setScannerFeedback(null);
+        feedbackTimerRef.current = null;
+      }, PDV_NOTIFICATION_DURATION_MS);
+    }
+  };
+
+  const clearLastScannedWithTimer = () => {
+    if (lastScannedTimerRef.current) {
+      clearTimeout(lastScannedTimerRef.current);
+      lastScannedTimerRef.current = null;
+    }
+    setLastScannedItem(null);
+  };
 
   const [localPayment, setLocalPayment] = useState<PosPaymentMethod>("cash");
   const selectedPayment = controlledSelectedPayment ?? localPayment;
@@ -349,26 +454,43 @@ export default function PdvScreen({
     const currentInCart = cart.find((c) => c.product.id === product.id)?.quantity ?? 0;
     if (maxSellable > 0 && currentInCart + addedUnits > maxSellable) {
       const remaining = Math.max(0, maxSellable - currentInCart);
-      setScannerFeedback({
+      showScannerFeedback({
         type: "error",
         message: `Estoque vendável insuficiente para ${product.name}. Disponível: ${remaining} ${product.unit ?? "UN"}.`,
       });
       return;
     }
     if (maxSellable <= 0 && product.sellableStockQuantity !== undefined) {
-      setScannerFeedback({
+      showScannerFeedback({
         type: "error",
         message: `"${product.name}" não possui lotes válidos/vendáveis disponíveis.`,
       });
       return;
     }
 
+    playPdvBeep("scan");
+    pushProductNotification({
+      productName: product.name,
+      quantity: addedUnits,
+      unit: product.unit ?? "UN",
+      label: effectivePkg.label,
+      barcode: effectivePkg.barcode,
+      totalPrice: addedFinalTotal,
+    });
+
+    if (lastScannedTimerRef.current) {
+      clearTimeout(lastScannedTimerRef.current);
+    }
     setLastScannedItem({
       product,
       quantity: addedUnits,
       label: effectivePkg.label,
       barcode: effectivePkg.barcode,
     });
+    lastScannedTimerRef.current = setTimeout(() => {
+      setLastScannedItem(null);
+      lastScannedTimerRef.current = null;
+    }, PDV_NOTIFICATION_DURATION_MS);
     setCart((current) => {
       const existingIndex = current.findIndex((item) => item.product.id === product.id);
       if (existingIndex === -1) {
@@ -422,13 +544,13 @@ export default function PdvScreen({
         })
         .filter((item) => item.quantity > 0),
     );
-    setLastScannedItem(null);
+    clearLastScannedWithTimer();
   };
 
   const handleBarcodeOrSearchEnter = (rawQuery: string) => {
     const trimmed = rawQuery.trim();
     if (!trimmed) return;
-    setScannerFeedback(null);
+    showScannerFeedback(null);
 
     for (const product of activeCatalog) {
       const matchedPkg = product.packagings?.find((p) => p.barcode.trim() === trimmed);
@@ -454,7 +576,7 @@ export default function PdvScreen({
       ) ?? filteredProducts[0];
 
     if (!matchedByCodeOrName) {
-      setScannerFeedback({
+      showScannerFeedback({
         type: "error",
         message: `Código "${trimmed}" não encontrado ou produto inativo.`,
       });
@@ -467,7 +589,7 @@ export default function PdvScreen({
   };
 
   const handleUpdateCartQuantity = (productId: string, delta: number) => {
-    setScannerFeedback(null);
+    showScannerFeedback(null);
     setCart((current) =>
       current
         .map((item) => {
@@ -645,7 +767,12 @@ export default function PdvScreen({
     });
 
     setCart([]);
-    setLastScannedItem(null);
+    clearLastScannedWithTimer();
+    for (const timer of notificationTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    notificationTimersRef.current.clear();
+    setProductNotifications([]);
     setIsPaymentModalOpen(false);
     setLaunchedPayments([]);
     setCompletedSaleReceipt(completedSale);
@@ -772,12 +899,30 @@ export default function PdvScreen({
             </div>
           </div>
 
-          {lastScannedItem && (
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-[#008f58] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-xs">
-              <CheckCircleIcon className="h-4 w-4" />
-              <span>
-                + {lastScannedItem.quantity}x {lastScannedItem.product.name}
-              </span>
+          {productNotifications.length > 0 && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {productNotifications.map((notif) => (
+                <div
+                  key={notif.id}
+                  role="status"
+                  aria-live="polite"
+                  data-testid="pdv-product-notification"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#008f58] py-1 pl-3 pr-2 text-[11px] font-semibold text-white shadow-xs"
+                >
+                  <CheckCircleIcon className="h-4 w-4 shrink-0" />
+                  <span>
+                    + {notif.quantity}x {notif.productName}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Fechar notificação"
+                    onClick={() => dismissProductNotification(notif.id)}
+                    className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+                  >
+                    <XMarkIcon className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </section>
@@ -809,7 +954,7 @@ export default function PdvScreen({
                     ÚLTIMO ITEM BIPADO
                   </span>
                   <span className="text-[11px] font-semibold text-[#008f58]">
-                    EAN: {lastScannedItem.product.barcode}
+                    EAN: {lastScannedItem.barcode ?? lastScannedItem.product.barcode}
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] font-semibold text-slate-800">

@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MercadosPadariasPage from "@/app/modulos/mercados-padarias/page";
+import { PDV_NOTIFICATION_DURATION_MS } from "@/lib/market-pos";
 import {
   calcEffectiveUnitCost,
   calcNetProfitAndMargin,
@@ -273,5 +274,152 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
     expect(screen.getByRole("heading", { name: "Catálogo de Produtos" })).toBeInTheDocument();
     thirdRender.unmount();
     window.history.replaceState(null, "", "/");
+  });
+});
+
+describe("PDV — Bipe Web Audio e Notificação de Produto por 5s", () => {
+  const originalAudioContext = window.AudioContext;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalAudioContext) {
+      Object.defineProperty(window, "AudioContext", {
+        configurable: true,
+        writable: true,
+        value: originalAudioContext,
+      });
+    } else {
+      delete (window as unknown as { AudioContext?: typeof AudioContext }).AudioContext;
+    }
+    window.localStorage.clear();
+  });
+
+  function installMockAudioContext() {
+    const oscillators: Array<{
+      type: OscillatorType;
+      frequency: { setValueAtTime: ReturnType<typeof vi.fn> };
+      connect: ReturnType<typeof vi.fn>;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class MockAudioContext {
+      state: AudioContextState = "running";
+      currentTime = 1.0;
+      destination = {} as AudioDestinationNode;
+      resume = vi.fn().mockResolvedValue(undefined);
+      createOscillator = vi.fn(() => {
+        const osc = {
+          type: "sine" as OscillatorType,
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+        oscillators.push(osc);
+        return osc;
+      });
+      createGain = vi.fn(() => ({
+        gain: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+      }));
+    }
+
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      writable: true,
+      value: MockAudioContext,
+    });
+
+    return { oscillators };
+  }
+
+  it("toca bipe de scanner ao bipar produto e mantém cada notificação visível por ~5s", () => {
+    vi.useFakeTimers();
+    const { oscillators } = installMockAudioContext();
+
+    render(<MercadosPadariasPage />);
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+
+    const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
+
+    // t = 0: bipa primeiro produto (EAN 111111 -> Água Mineral 500ml)
+    fireEvent.change(pdvInput, { target: { value: "111111" } });
+    fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
+
+    expect(oscillators).toHaveLength(1);
+    expect(oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(1250, 1.0);
+    expect(oscillators[0].start).toHaveBeenCalledTimes(1);
+    expect(oscillators[0].stop).toHaveBeenCalledTimes(1);
+
+    expect(screen.getAllByTestId("pdv-product-notification")).toHaveLength(1);
+    expect(screen.getByText("+ 1x Água Mineral 500ml")).toBeInTheDocument();
+    expect(screen.getByText("ÚLTIMO ITEM BIPADO")).toBeInTheDocument();
+
+    // Avança 2s e bipa segundo produto (EAN 7894900011517 -> Refrigerante Coca-Cola Lata 350ml)
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    fireEvent.change(pdvInput, { target: { value: "7894900011517" } });
+    fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
+
+    expect(oscillators).toHaveLength(2);
+    expect(oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(1250, 1.0);
+
+    // Em t = 4500ms (2s + 2.5s), ambas as notificações continuam visíveis
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(screen.getAllByTestId("pdv-product-notification")).toHaveLength(2);
+    expect(screen.getByText("+ 1x Água Mineral 500ml")).toBeInTheDocument();
+    expect(screen.getByText("+ 1x Refrigerante Coca-Cola Lata 350ml")).toBeInTheDocument();
+
+    // Em t = 5100ms, apenas a primeira notificação (5s) desapareceu; a segunda ainda resta ~1.9s
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(screen.queryByText("+ 1x Água Mineral 500ml")).not.toBeInTheDocument();
+    expect(screen.getByText("+ 1x Refrigerante Coca-Cola Lata 350ml")).toBeInTheDocument();
+    expect(screen.getByText("ÚLTIMO ITEM BIPADO")).toBeInTheDocument();
+
+    // Em t = 7100ms, a segunda notificação também expira e Card 2 volta a AGUARDANDO LEITURA
+    act(() => {
+      vi.advanceTimersByTime(PDV_NOTIFICATION_DURATION_MS - 3000);
+    });
+    expect(screen.queryAllByTestId("pdv-product-notification")).toHaveLength(0);
+    expect(screen.getByText("AGUARDANDO LEITURA")).toBeInTheDocument();
+  });
+
+  it("toca bipe de erro em código desconhecido e oculta o alerta após 5s", () => {
+    vi.useFakeTimers();
+    const { oscillators } = installMockAudioContext();
+
+    render(<MercadosPadariasPage />);
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+
+    const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
+    fireEvent.change(pdvInput, { target: { value: "9999999999999" } });
+    fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
+
+    expect(oscillators).toHaveLength(1);
+    expect(oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(260, 1.0);
+    expect(screen.getByRole("alert")).toHaveTextContent("9999999999999");
+
+    act(() => {
+      vi.advanceTimersByTime(PDV_NOTIFICATION_DURATION_MS - 100);
+    });
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
