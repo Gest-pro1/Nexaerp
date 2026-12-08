@@ -169,6 +169,45 @@ export default function PdvScreen({
   );
   const lastScannedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+  const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isModalOpenRef = useRef(false);
+
+  const isOtherEditableElement = (target: EventTarget | null): boolean => {
+    if (!(target instanceof HTMLElement)) return false;
+    if (target === barcodeInputRef.current) return false;
+    const tag = target.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      target.isContentEditable
+    );
+  };
+
+  const focusBarcodeInput = (force = false) => {
+    const input = barcodeInputRef.current;
+    if (!input) return;
+    if (!force) {
+      if (isModalOpenRef.current) return;
+      if (typeof document !== "undefined") {
+        if (document.querySelector('[role="dialog"]')) return;
+        if (isOtherEditableElement(document.activeElement)) return;
+      }
+    }
+    input.focus({ preventScroll: true });
+  };
+
+  const scheduleFocusBarcodeInput = (force = false) => {
+    if (refocusTimerRef.current) {
+      clearTimeout(refocusTimerRef.current);
+      refocusTimerRef.current = null;
+    }
+    refocusTimerRef.current = setTimeout(() => {
+      refocusTimerRef.current = null;
+      focusBarcodeInput(force);
+    }, 0);
+  };
 
   useEffect(() => {
     return () => {
@@ -184,7 +223,23 @@ export default function PdvScreen({
         clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
       }
+      if (refocusTimerRef.current) {
+        clearTimeout(refocusTimerRef.current);
+        refocusTimerRef.current = null;
+      }
     };
+  }, []);
+
+  useEffect(() => {
+    focusBarcodeInput(false);
+    const handleWindowFocus = () => {
+      scheduleFocusBarcodeInput(false);
+    };
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const dismissProductNotification = () => {
@@ -265,6 +320,15 @@ export default function PdvScreen({
   // Completed Sale Receipt Modal State
   const [completedSaleReceipt, setCompletedSaleReceipt] =
     useState<PosCompletedSale | null>(null);
+
+  isModalOpenRef.current = isPaymentModalOpen || Boolean(completedSaleReceipt);
+
+  useEffect(() => {
+    if (!isPaymentModalOpen && !completedSaleReceipt) {
+      scheduleFocusBarcodeInput(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPaymentModalOpen, completedSaleReceipt]);
 
   const paymentModalTitleId = useId();
   const receiptModalTitleId = useId();
@@ -493,6 +557,7 @@ export default function PdvScreen({
           : item,
       );
     });
+    scheduleFocusBarcodeInput(false);
   };
 
   const handleAddProductToCart = (product: PosProduct, qty = 1) => {
@@ -523,6 +588,7 @@ export default function PdvScreen({
     );
     clearLastScannedWithTimer();
     dismissProductNotification();
+    scheduleFocusBarcodeInput(false);
   };
 
   const handleBarcodeOrSearchEnter = (rawQuery: string) => {
@@ -568,6 +634,7 @@ export default function PdvScreen({
 
   const handleUpdateCartQuantity = (productId: string, delta: number) => {
     showScannerFeedback(null);
+    scheduleFocusBarcodeInput(false);
     setCart((current) =>
       current
         .map((item) => {
@@ -792,6 +859,19 @@ export default function PdvScreen({
         if (!isPaymentModalOpen && cart.length > 0) {
           handleOpenPaymentModal();
         }
+      } else if (
+        !isPaymentModalOpen &&
+        !completedSaleReceipt &&
+        typeof document !== "undefined" &&
+        !document.querySelector('[role="dialog"]') &&
+        !isOtherEditableElement(document.activeElement) &&
+        document.activeElement !== barcodeInputRef.current &&
+        event.key.length === 1 &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        focusBarcodeInput(true);
       }
     };
 
@@ -974,7 +1054,10 @@ export default function PdvScreen({
               <button
                 type="button"
                 aria-label="Diminuir quantidade"
-                onClick={() => setInputQuantity((q) => Math.max(1, q - 1))}
+                onClick={() => {
+                  setInputQuantity((q) => Math.max(1, q - 1));
+                  scheduleFocusBarcodeInput(false);
+                }}
                 className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-slate-600 shadow-2xs hover:bg-slate-100"
               >
                 <MinusIcon className="h-3 w-3" />
@@ -985,7 +1068,10 @@ export default function PdvScreen({
               <button
                 type="button"
                 aria-label="Aumentar quantidade"
-                onClick={() => setInputQuantity((q) => q + 1)}
+                onClick={() => {
+                  setInputQuantity((q) => q + 1);
+                  scheduleFocusBarcodeInput(false);
+                }}
                 className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#2563eb] shadow-2xs hover:bg-slate-100"
               >
                 <PlusIcon className="h-3 w-3" />
@@ -996,9 +1082,16 @@ export default function PdvScreen({
           <div className="relative flex-1">
             <MagnifyingGlassIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
+              ref={barcodeInputRef}
+              autoFocus
               type="text"
               value={searchAndBarcodeQuery}
               onChange={(event) => setSearchAndBarcodeQuery(event.target.value)}
+              onBlur={(event) => {
+                if (!isOtherEditableElement(event.relatedTarget)) {
+                  scheduleFocusBarcodeInput(false);
+                }
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
@@ -1007,7 +1100,7 @@ export default function PdvScreen({
               }}
               placeholder="Digite o código de barras ou busque o produto..."
               aria-label="Código de barras ou busca de produto"
-              className="h-[40px] w-full rounded-[8px] border border-slate-200 bg-[#f3f4f6] pl-10 pr-4 text-[13px] text-slate-800 placeholder:text-slate-400 focus:border-[#203f9f] focus:bg-white focus:outline-none"
+              className="h-[40px] w-full rounded-[8px] border border-slate-200 bg-[#f3f4f6] pl-10 pr-4 text-[13px] text-slate-800 placeholder:text-slate-400 focus:border-[#203f9f] focus:bg-white focus:ring-2 focus:ring-[#203f9f]/20 focus:outline-none"
             />
           </div>
         </section>

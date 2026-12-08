@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MercadosPadariasPage from "@/app/modulos/mercados-padarias/page";
 import { PDV_NOTIFICATION_DURATION_MS } from "@/lib/market-pos";
@@ -605,5 +605,56 @@ describe("Siglas de Unidade (PCT, FD/FARDO, KIT, PC/PÇ) em Produtos e Estoque",
 
     fireEvent.click(screen.getByRole("button", { name: /Movimentações \(1\)/i }));
     expect(screen.getByText("+1 KIT")).toBeInTheDocument();
+  });
+});
+
+describe("PDV — Foco contínuo no leitor de código de barras", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("mantém o input de código de barras sempre ativo ao abrir PDV, interagir com itens e fechar modal", async () => {
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+
+    const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
+    await waitFor(() => {
+      expect(pdvInput).toHaveFocus();
+    });
+
+    // Simula clique em controles do PDV (+ quantidade e card de produto)
+    const incBtn = screen.getByRole("button", { name: "Aumentar quantidade" });
+    incBtn.focus();
+    fireEvent.click(incBtn);
+    await waitFor(() => {
+      expect(pdvInput).toHaveFocus();
+    });
+
+    const productBtn = screen.getByRole("heading", { name: "Água Mineral 500ml" });
+    fireEvent.click(productBtn);
+    await waitFor(() => {
+      expect(pdvInput).toHaveFocus();
+    });
+
+    // Abrir modal de pagamento deve liberar o foco para o modal; ao fechar, o leitor volta a ficar ativo
+    fireEvent.click(screen.getByRole("button", { name: /Finalizar Venda \(F5\)/i }));
+    const payDialog = screen.getByRole("dialog", { name: "Pagamento da Venda" });
+    expect(payDialog).toBeInTheDocument();
+
+    const cashReceivedInput = within(payDialog).getByLabelText("Valor Recebido");
+    cashReceivedInput.focus();
+    expect(cashReceivedInput).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Pagamento da Venda" })).not.toBeInTheDocument();
+      expect(pdvInput).toHaveFocus();
+    });
   });
 });
