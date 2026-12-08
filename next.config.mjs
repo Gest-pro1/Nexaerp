@@ -1,4 +1,5 @@
 const nextConfig = {
+  serverExternalPackages: ["puppeteer-core", "@sparticuz/chromium"],
   async headers() {
     return [
       {

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowDownLeftIcon,
+  ArrowDownTrayIcon,
   ArrowUpRightIcon,
   BookOpenIcon,
   CheckCircleIcon,
@@ -32,10 +33,19 @@ import {
   type BookletEntry,
   type BookletPaymentMethod,
 } from "@/lib/market-booklet";
+import {
+  buildBookletTermFilename,
+  type BookletTermPdfPayload,
+} from "@/lib/booklet-term-html";
+import {
+  DEFAULT_STORE_SETTINGS,
+  type StoreGeneralSettings,
+} from "@/lib/market-settings";
 
 export type BookletScreenProps = {
   operatorName?: string;
   companyName?: string;
+  storeSettings?: StoreGeneralSettings;
   initialCustomers?: BookletCustomer[];
   customers?: BookletCustomer[];
   onSaveCustomer?: (customer: BookletCustomer) => void | Promise<void>;
@@ -106,12 +116,15 @@ function formatLongDate(date: Date = new Date()): string {
 
 export default function BookletScreen({
   operatorName = "João Silva",
-  companyName = "Mercadinho & Conveniência Amabily",
+  companyName,
+  storeSettings = DEFAULT_STORE_SETTINGS,
   initialCustomers = EMPTY_BOOKLET_CUSTOMERS,
   customers: controlledCustomers,
   onSaveCustomer,
   onReceivePayment,
 }: BookletScreenProps) {
+  const effectiveCompanyName =
+    companyName || storeSettings.nomeFantasia || DEFAULT_STORE_SETTINGS.nomeFantasia;
   const [internalCustomers, setInternalCustomers] =
     useState<BookletCustomer[]>(initialCustomers);
   const customers = controlledCustomers ?? internalCustomers;
@@ -141,6 +154,9 @@ export default function BookletScreen({
   const [termCustomerId, setTermCustomerId] = useState<string | null>(null);
   const [termFormat, setTermFormat] = useState<TermFormat>("a4");
   const [printTwoCopies, setPrintTwoCopies] = useState(true);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const generatePdfRef = useRef<((mode: "download" | "open") => Promise<void>) | null>(null);
 
   const metrics = useMemo(() => computeBookletMetrics(customers), [customers]);
 
@@ -220,7 +236,7 @@ export default function BookletScreen({
         !(event.target instanceof HTMLTextAreaElement)
       ) {
         event.preventDefault();
-        window.print?.();
+        void generatePdfRef.current?.("open");
       }
     };
 
@@ -232,6 +248,93 @@ export default function BookletScreen({
     statementCustomerId,
     termCustomerId,
   ]);
+
+  const handleGenerateTermPdf = async (mode: "download" | "open") => {
+    if (!termCustomer || isGeneratingPdf) return;
+    setPdfError(null);
+    setIsGeneratingPdf(true);
+
+    const payload: BookletTermPdfPayload = {
+      format: termFormat,
+      printTwoCopies: termFormat === "a4" ? printTwoCopies : false,
+      company: {
+        nomeFantasia: effectiveCompanyName,
+        razaoSocial: storeSettings.razaoSocial || effectiveCompanyName,
+        cnpj: storeSettings.cnpj,
+        ie: storeSettings.ie,
+        address: storeSettings.address,
+        phone: storeSettings.phone,
+        pixKey: storeSettings.pixKey,
+      },
+      customer: {
+        code: termCustomer.code,
+        name: termCustomer.name,
+        cpf: termCustomer.cpf,
+        rg: termCustomer.rg,
+        phone: termCustomer.phone,
+        creditLimit: termCustomer.creditLimit,
+        dueDay: termCustomer.dueDay,
+        notes: termCustomer.notes,
+        createdAt: termCustomer.createdAt,
+      },
+    };
+
+    try {
+      const response = await fetch("/api/mercados-padarias/caderneta/termo-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!response.ok) {
+        let serverMessage = "Não foi possível gerar o PDF do termo.";
+        try {
+          const data = (await response.json()) as { error?: string };
+          if (data?.error) serverMessage = data.error;
+        } catch {
+          // Ignore non-JSON error body
+        }
+        throw new Error(serverMessage);
+      }
+
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const filename = buildBookletTermFilename(termCustomer.code, termFormat);
+
+      const triggerDownload = () => {
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = filename;
+        link.rel = "noopener noreferrer";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      };
+
+      if (mode === "open") {
+        const popup = window.open(objectUrl, "_blank", "noopener,noreferrer");
+        if (!popup) {
+          triggerDownload();
+        }
+      } else {
+        triggerDownload();
+      }
+
+      setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 60_000);
+    } catch (error) {
+      setPdfError(
+        error instanceof Error
+          ? error.message
+          : "Erro inesperado ao gerar o PDF do termo.",
+      );
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  generatePdfRef.current = handleGenerateTermPdf;
 
   function openCreateCustomerModal() {
     setEditingCustomerId(null);
@@ -1202,17 +1305,16 @@ export default function BookletScreen({
                   <div className="flex items-start justify-between gap-4 border-b border-slate-300 pb-3">
                     <div>
                       <h3 className="text-base font-bold text-slate-900">
-                        {companyName}
+                        {effectiveCompanyName}
                       </h3>
                       <p className="text-[10px] font-semibold text-slate-700">
-                        Amabily Comércio Varejista Ltda
+                        {storeSettings.razaoSocial || effectiveCompanyName}
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        CNPJ: 18.421.902/0001-34 | IE: 109.832.441.110
+                        CNPJ: {storeSettings.cnpj} | IE: {storeSettings.ie}
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        Rua Floriano Peixoto, 450 - Centro - Ingá -
-                        Fone/WhatsApp: (83) 98765-4321
+                        {storeSettings.address} - Fone/WhatsApp: {storeSettings.phone}
                       </p>
                     </div>
                     <span className="rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold text-slate-700">
@@ -1359,7 +1461,7 @@ export default function BookletScreen({
                     </div>
                     <div className="border-t border-slate-400 pt-2">
                       <strong className="block text-slate-800">
-                        {companyName}
+                        {effectiveCompanyName}
                       </strong>
                       <span className="text-slate-500">
                         Pelo Estabelecimento Credor (Responsável)
@@ -1377,11 +1479,11 @@ export default function BookletScreen({
               ) : (
                 <div className="mx-auto max-w-[320px] rounded-lg bg-white p-5 font-mono text-[10px] leading-4 text-slate-800 shadow-sm">
                   <div className="text-center">
-                    <p className="text-xs font-bold uppercase">{companyName}</p>
-                    <p>Amabily Comércio Varejista Ltda</p>
-                    <p>CNPJ: 18.421.902/0001-34</p>
-                    <p>Rua Floriano Peixoto, 450 - Centro - Ingá/PB</p>
-                    <p>Tel: (83) 98765-4321</p>
+                    <p className="text-xs font-bold uppercase">{effectiveCompanyName}</p>
+                    <p>{storeSettings.razaoSocial || effectiveCompanyName}</p>
+                    <p>CNPJ: {storeSettings.cnpj}</p>
+                    <p>{storeSettings.address}</p>
+                    <p>Tel: {storeSettings.phone}</p>
                   </div>
 
                   <div className="my-3 border-y border-dashed border-slate-400 py-2 text-center">
@@ -1411,7 +1513,7 @@ export default function BookletScreen({
                       {extractDueDayLabel(termCustomer.dueDay)}
                     </p>
                     <p>
-                      <strong>CHAVE PIX:</strong> 18421902000134
+                      <strong>CHAVE PIX:</strong> {storeSettings.pixKey || storeSettings.cnpj}
                     </p>
                   </div>
 
@@ -1430,7 +1532,7 @@ export default function BookletScreen({
                       </p>
                     </div>
                     <div className="border-t border-slate-600 pt-1">
-                      <p className="font-bold">{companyName}</p>
+                      <p className="font-bold">{effectiveCompanyName}</p>
                       <p className="text-[8px] uppercase text-slate-500">
                         VISTO DO ESTABELECIMENTO
                       </p>
@@ -1443,34 +1545,60 @@ export default function BookletScreen({
               )}
             </div>
 
+            {pdfError && (
+              <div
+                role="alert"
+                className="border-t border-rose-200 bg-rose-50 px-5 py-2 text-xs font-medium text-rose-700"
+              >
+                {pdfError}
+              </div>
+            )}
+
             <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3">
               <p className="text-[10px] text-slate-400">
                 Dica: Pressione{" "}
                 <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-sans text-[9px] font-semibold text-slate-600">
                   P
                 </kbd>{" "}
-                para imprimir diretamente ou{" "}
+                para abrir o PDF ou{" "}
                 <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-sans text-[9px] font-semibold text-slate-600">
                   ESC
                 </kbd>{" "}
                 para fechar.
               </p>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setTermCustomerId(null)}
+                  onClick={() => {
+                    setPdfError(null);
+                    setTermCustomerId(null);
+                  }}
                   className="rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100"
                 >
                   Fechar
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print?.()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0f766e] px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0d645d]"
+                  disabled={isGeneratingPdf}
+                  onClick={() => {
+                    void handleGenerateTermPdf("download");
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  <CheckCircleIcon aria-hidden="true" className="h-4 w-4" />
-                  <span>Imprimir Termo</span>
+                  <ArrowDownTrayIcon aria-hidden="true" className="h-4 w-4 text-[#153488]" />
+                  <span>{isGeneratingPdf ? "Gerando PDF..." : "Baixar PDF"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isGeneratingPdf}
+                  onClick={() => {
+                    void handleGenerateTermPdf("open");
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0f766e] px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0d645d] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <PrinterIcon aria-hidden="true" className="h-4 w-4" />
+                  <span>{isGeneratingPdf ? "Gerando PDF..." : "Imprimir / Abrir PDF"}</span>
                 </button>
               </div>
             </footer>

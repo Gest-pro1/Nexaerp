@@ -1470,6 +1470,7 @@ export default function MercadosPadariasPage({
             <BookletScreen
               operatorName={currentOperator.name}
               companyName={storeSettings.nomeFantasia}
+              storeSettings={storeSettings}
               customers={customers}
               onSaveCustomer={handleSaveCustomer}
               onReceivePayment={handleReceiveBookletPayment}
