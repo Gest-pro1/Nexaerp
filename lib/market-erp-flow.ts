@@ -5,8 +5,79 @@ import {
   type InventorySupplier,
   type ProductPackaging,
 } from "@/lib/market-inventory";
+import type {
+  BestSellingProduct,
+  DashboardPeriod,
+  DashboardSale,
+} from "@/lib/market-dashboard";
+import type { BookletCustomer } from "@/lib/market-booklet";
+import type { StoreGeneralSettings, SystemOperator } from "@/lib/market-settings";
+import type { PosCartItem, PosPaymentMethod } from "@/lib/market-pos";
 
 export type { ProductPackaging };
+
+export type MarketOperationMenuId =
+  | "inicio"
+  | "pdv"
+  | "caixa"
+  | "produtos"
+  | "estoque"
+  | "promocoes"
+  | "fornecedores"
+  | "caderneta"
+  | "configuracoes";
+
+export const VALID_MARKET_MENUS: readonly MarketOperationMenuId[] = [
+  "inicio",
+  "pdv",
+  "caixa",
+  "produtos",
+  "estoque",
+  "promocoes",
+  "fornecedores",
+  "caderneta",
+  "configuracoes",
+];
+
+export function isValidMarketMenuId(
+  value: string | null | undefined,
+): value is MarketOperationMenuId {
+  return Boolean(
+    value && (VALID_MARKET_MENUS as readonly string[]).includes(value),
+  );
+}
+
+export interface PersistedCashierMovement {
+  id: string;
+  type: "withdrawal" | "supply" | "sale";
+  amount: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface PersistedShiftSales {
+  cashSales: number;
+  pixSales: number;
+  cardSales: number;
+  bookletSales: number;
+  salesCount: number;
+}
+
+export interface PersistedCashierClosing {
+  id: string;
+  closedAt: string;
+  shiftTimeRange?: string;
+  operatorName: string;
+  terminalName?: string;
+  initialFund: number;
+  totalSales: number;
+  expectedDrawer: number;
+  physicalCount: number;
+  difference: number;
+  statusLabel?: "Aberto" | "Fechado";
+  notes?: string;
+  movements: PersistedCashierMovement[];
+}
 
 export type BaseUnit = "UN" | "KG" | "L";
 
@@ -78,6 +149,25 @@ export interface PersistedErpState {
   batches: StockBatch[];
   movements: ErpStockMovement[];
   promotions: Promotion[];
+  activeMenu?: MarketOperationMenuId;
+  selectedPeriod?: DashboardPeriod;
+  inventorySubTab?: "produtos" | "movimentacoes";
+  settingsTab?: "general" | "operators";
+  suppliers?: InventorySupplier[];
+  customers?: BookletCustomer[];
+  storeSettings?: StoreGeneralSettings;
+  operators?: SystemOperator[];
+  currentOperatorId?: string;
+  isCashierOpen?: boolean;
+  cashierInitialFund?: number;
+  cashierOpenedAtTime?: string;
+  cashierMovements?: PersistedCashierMovement[];
+  cashierClosings?: PersistedCashierClosing[];
+  shiftSales?: PersistedShiftSales;
+  recordedSales?: DashboardSale[];
+  bestSellers?: BestSellingProduct[];
+  pdvCart?: PosCartItem[];
+  pdvSelectedPayment?: PosPaymentMethod;
 }
 
 export const ERP_STORAGE_KEY = "nexa_erp_mercados_flow_v2";
@@ -1178,6 +1268,55 @@ export function loadPersistedErpState(): PersistedErpState | null {
       batches: parsed.batches,
       movements: validMovements,
       promotions: Array.isArray(parsed.promotions) ? parsed.promotions : INITIAL_ERP_PROMOTIONS,
+      activeMenu: isValidMarketMenuId(parsed.activeMenu) ? parsed.activeMenu : undefined,
+      selectedPeriod:
+        parsed.selectedPeriod === "today" ||
+        parsed.selectedPeriod === "7days" ||
+        parsed.selectedPeriod === "30days" ||
+        parsed.selectedPeriod === "all"
+          ? parsed.selectedPeriod
+          : undefined,
+      inventorySubTab:
+        parsed.inventorySubTab === "produtos" || parsed.inventorySubTab === "movimentacoes"
+          ? parsed.inventorySubTab
+          : undefined,
+      settingsTab:
+        parsed.settingsTab === "general" || parsed.settingsTab === "operators"
+          ? parsed.settingsTab
+          : undefined,
+      suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : undefined,
+      customers: Array.isArray(parsed.customers) ? parsed.customers : undefined,
+      storeSettings:
+        parsed.storeSettings && typeof parsed.storeSettings === "object"
+          ? parsed.storeSettings
+          : undefined,
+      operators: Array.isArray(parsed.operators) ? parsed.operators : undefined,
+      currentOperatorId:
+        typeof parsed.currentOperatorId === "string" ? parsed.currentOperatorId : undefined,
+      isCashierOpen: typeof parsed.isCashierOpen === "boolean" ? parsed.isCashierOpen : undefined,
+      cashierInitialFund:
+        typeof parsed.cashierInitialFund === "number" && Number.isFinite(parsed.cashierInitialFund)
+          ? parsed.cashierInitialFund
+          : undefined,
+      cashierOpenedAtTime:
+        typeof parsed.cashierOpenedAtTime === "string" ? parsed.cashierOpenedAtTime : undefined,
+      cashierMovements: Array.isArray(parsed.cashierMovements)
+        ? parsed.cashierMovements
+        : undefined,
+      cashierClosings: Array.isArray(parsed.cashierClosings) ? parsed.cashierClosings : undefined,
+      shiftSales:
+        parsed.shiftSales && typeof parsed.shiftSales === "object" ? parsed.shiftSales : undefined,
+      recordedSales: Array.isArray(parsed.recordedSales) ? parsed.recordedSales : undefined,
+      bestSellers: Array.isArray(parsed.bestSellers) ? parsed.bestSellers : undefined,
+      pdvCart: Array.isArray(parsed.pdvCart) ? parsed.pdvCart : undefined,
+      pdvSelectedPayment:
+        parsed.pdvSelectedPayment === "cash" ||
+        parsed.pdvSelectedPayment === "pix" ||
+        parsed.pdvSelectedPayment === "credit" ||
+        parsed.pdvSelectedPayment === "debit" ||
+        parsed.pdvSelectedPayment === "booklet"
+          ? parsed.pdvSelectedPayment
+          : undefined,
     };
   } catch {
     return null;

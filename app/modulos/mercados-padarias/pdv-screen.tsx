@@ -92,6 +92,10 @@ export interface PdvScreenProps {
   initialCatalog?: PosProduct[];
   catalog?: PosProduct[];
   initialCart?: PosCartItem[];
+  cart?: PosCartItem[];
+  onCartChange?: (nextCart: PosCartItem[]) => void;
+  selectedPayment?: PosPaymentMethod;
+  onSelectedPaymentChange?: (method: PosPaymentMethod) => void;
   promotions?: Promotion[];
   bookletCustomers?: BookletCustomer[];
   storeSettings?: StoreGeneralSettings;
@@ -114,6 +118,10 @@ export default function PdvScreen({
   initialCatalog = [],
   catalog: controlledCatalog,
   initialCart = EMPTY_POS_CART,
+  cart: controlledCart,
+  onCartChange,
+  selectedPayment: controlledSelectedPayment,
+  onSelectedPaymentChange,
   promotions = [],
   bookletCustomers = EMPTY_BOOKLET_CUSTOMERS,
   storeSettings = DEFAULT_STORE_SETTINGS,
@@ -130,7 +138,18 @@ export default function PdvScreen({
     message: string;
   } | null>(null);
 
-  const [cart, setCart] = useState<PosCartItem[]>(initialCart);
+  const [localCart, setLocalCart] = useState<PosCartItem[]>(initialCart);
+  const cart = controlledCart ?? localCart;
+  const setCart = (
+    updater: PosCartItem[] | ((current: PosCartItem[]) => PosCartItem[]),
+  ) => {
+    const next = typeof updater === "function" ? updater(cart) : updater;
+    if (!controlledCart) {
+      setLocalCart(next);
+    }
+    onCartChange?.(next);
+  };
+
   const [lastScannedItem, setLastScannedItem] = useState<{
     product: PosProduct;
     quantity: number;
@@ -138,8 +157,14 @@ export default function PdvScreen({
     barcode?: string;
   } | null>(null);
 
-  const [selectedPayment, setSelectedPayment] =
-    useState<PosPaymentMethod>("cash");
+  const [localPayment, setLocalPayment] = useState<PosPaymentMethod>("cash");
+  const selectedPayment = controlledSelectedPayment ?? localPayment;
+  const setSelectedPayment = (method: PosPaymentMethod) => {
+    if (!controlledSelectedPayment) {
+      setLocalPayment(method);
+    }
+    onSelectedPaymentChange?.(method);
+  };
 
   // Payment Modal State (Pagamento da Venda)
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);

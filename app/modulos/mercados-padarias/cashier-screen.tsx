@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowDownCircleIcon,
   ArrowDownLeftIcon,
@@ -79,8 +79,17 @@ export interface CashierScreenProps {
   initialShiftSales?: ShiftSalesSummary;
   shiftSales?: ShiftSalesSummary;
   initialClosings?: CashierClosingRecord[];
+  initialMovements?: CashierMovement[];
+  initialOpenedAtTime?: string;
   initialPendingPreviousShift?: boolean;
   onShiftStatusChange?: (isOpen: boolean) => void;
+  onCashierStateChange?: (snapshot: {
+    isCashierOpen: boolean;
+    initialFund: number;
+    openedAtTime: string;
+    movements: CashierMovement[];
+    closingHistory: CashierClosingRecord[];
+  }) => void;
 }
 
 const DEFAULT_SHIFT_SALES: ShiftSalesSummary = {
@@ -98,13 +107,16 @@ export default function CashierScreen({
   initialShiftSales = DEFAULT_SHIFT_SALES,
   shiftSales: controlledShiftSales,
   initialClosings = [],
+  initialMovements = [],
+  initialOpenedAtTime = "13:36:05 (05/03/2026)",
   initialPendingPreviousShift = false,
   onShiftStatusChange,
+  onCashierStateChange,
 }: CashierScreenProps) {
   const shiftSales = controlledShiftSales ?? initialShiftSales;
 
   const [isCashierOpen, setIsCashierOpen] = useState(initialIsOpen);
-  const [openedAtTime, setOpenedAtTime] = useState("13:36:05 (05/03/2026)");
+  const [openedAtTime, setOpenedAtTime] = useState(initialOpenedAtTime);
   const [initialFund, setInitialFund] = useState(initialFundAmount);
 
   // Open cashier modal & 2-step routine state
@@ -117,7 +129,7 @@ export default function CashierScreen({
   const [openingFundInput, setOpeningFundInput] = useState("100.00");
 
   // Movements (Sangria / Suprimento) state
-  const [movements, setMovements] = useState<CashierMovement[]>([]);
+  const [movements, setMovements] = useState<CashierMovement[]>(initialMovements);
   const [activeMovementModal, setActiveMovementModal] = useState<
     "withdrawal" | "supply" | null
   >(null);
@@ -140,6 +152,24 @@ export default function CashierScreen({
   const movementDialogTitleId = useId();
   const closeDialogTitleId = useId();
   const historyMovementsTitleId = useId();
+
+  const onCashierStateChangeRef = useRef(onCashierStateChange);
+  onCashierStateChangeRef.current = onCashierStateChange;
+  const didMountCashierRef = useRef(false);
+
+  useEffect(() => {
+    if (!didMountCashierRef.current) {
+      didMountCashierRef.current = true;
+      return;
+    }
+    onCashierStateChangeRef.current?.({
+      isCashierOpen,
+      initialFund,
+      openedAtTime,
+      movements,
+      closingHistory,
+    });
+  }, [closingHistory, initialFund, isCashierOpen, movements, openedAtTime]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

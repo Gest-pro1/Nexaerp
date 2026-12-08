@@ -223,4 +223,55 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
     fireEvent.click(screen.getByRole("button", { name: /Movimentações \(/i }));
     expect(screen.getByText(/Venda PDV #VD-/i)).toBeInTheDocument();
   });
+
+  it("preserva aba ativa, sub-aba e carrinho do PDV após F5 (recarregamento da página)", () => {
+    const firstRender = render(<MercadosPadariasPage />);
+
+    // Cria promoção e adiciona caixa no PDV mantendo a venda em andamento
+    fireEvent.click(screen.getByRole("button", { name: /^Promoções/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Nova Promoção/i }));
+    const promoDialog = screen.getByRole("dialog", { name: "Nova Promoção" });
+    fireEvent.change(within(promoDialog).getByLabelText(/Nome da Campanha/i), {
+      target: { value: "Oferta Persistida F5" },
+    });
+    fireEvent.click(within(promoDialog).getByRole("button", { name: "Criar Promoção" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
+    fireEvent.change(pdvInput, { target: { value: "17896098900205" } });
+    fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
+    expect(screen.getByText("24 Itens")).toBeInTheDocument();
+
+    // Simula F5 desmontando e montando novamente o módulo
+    firstRender.unmount();
+
+    const secondRender = render(<MercadosPadariasPage />);
+    expect(screen.getByRole("heading", { name: "Cupom Fiscal" })).toBeInTheDocument();
+    expect(screen.getByText("24 Itens")).toBeInTheDocument();
+    expect(screen.getAllByText("R$ 48,96").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Promoções/i }));
+    expect(screen.getByText("Oferta Persistida F5")).toBeInTheDocument();
+    secondRender.unmount();
+  });
+
+  it("preserva sub-aba Movimentações no Estoque e respeita ?aba= na URL após F5", () => {
+    const firstRender = render(<MercadosPadariasPage />);
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Movimentações \(/i }));
+    expect(screen.getByRole("heading", { name: /Movimentações de Estoque/i })).toBeInTheDocument();
+
+    firstRender.unmount();
+
+    const secondRender = render(<MercadosPadariasPage />);
+    expect(screen.getByRole("heading", { name: /Movimentações de Estoque/i })).toBeInTheDocument();
+    secondRender.unmount();
+
+    // Se a URL trouxer ?aba=produtos no reload, respeita a rota solicitada
+    window.history.replaceState(null, "", "/?aba=produtos");
+    const thirdRender = render(<MercadosPadariasPage />);
+    expect(screen.getByRole("heading", { name: "Catálogo de Produtos" })).toBeInTheDocument();
+    thirdRender.unmount();
+    window.history.replaceState(null, "", "/");
+  });
 });

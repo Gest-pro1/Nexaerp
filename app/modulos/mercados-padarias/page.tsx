@@ -53,11 +53,13 @@ import {
   INITIAL_ERP_PROMOTIONS,
   INITIAL_ERP_SUPPLIERS,
   isPromotionCurrentlyValid,
+  isValidMarketMenuId,
   loadPersistedErpState,
   savePersistedErpState,
   syncProductsFromBatches,
   toIsoDate,
   type ErpStockMovement,
+  type MarketOperationMenuId,
   type Promotion,
   type StockBatch,
 } from "@/lib/market-erp-flow";
@@ -74,13 +76,16 @@ import {
 } from "@/lib/market-settings";
 import {
   formatPosPaymentMethod,
+  type PosCartItem,
   type PosCompletedSale,
   type PosPaymentLaunch,
+  type PosPaymentMethod,
   type PosProduct,
 } from "@/lib/market-pos";
 import PdvScreen from "./pdv-screen";
 import CashierScreen, {
   type CashierClosingRecord,
+  type CashierMovement,
   type ShiftSalesSummary,
 } from "./cashier-screen";
 import InventoryScreen from "./inventory-screen";
@@ -95,16 +100,7 @@ import SuppliersScreen from "./suppliers-screen";
 import BookletScreen from "./booklet-screen";
 import SettingsScreen from "./settings-screen";
 
-type OperationMenuId =
-  | "inicio"
-  | "pdv"
-  | "caixa"
-  | "produtos"
-  | "estoque"
-  | "promocoes"
-  | "fornecedores"
-  | "caderneta"
-  | "configuracoes";
+type OperationMenuId = MarketOperationMenuId;
 
 const PERIOD_FILTERS: { id: DashboardPeriod; label: string }[] = [
   { id: "today", label: "Hoje" },
@@ -757,6 +753,8 @@ export default function MercadosPadariasPage({
   const [selectedPeriod, setSelectedPeriod] =
     useState<DashboardPeriod>("all");
   const [activeMenu, setActiveMenu] = useState<OperationMenuId>("inicio");
+  const [inventorySubTab, setInventorySubTab] = useState<"produtos" | "movimentacoes">("produtos");
+  const [settingsTab, setSettingsTab] = useState<"general" | "operators">("general");
   const [globalSearchQuery, setGlobalSearchQuery] = useState("");
   const [productsFilterFromHeader, setProductsFilterFromHeader] = useState("");
   const [openBarcodeEntryOnStock, setOpenBarcodeEntryOnStock] = useState(false);
@@ -765,6 +763,7 @@ export default function MercadosPadariasPage({
   const [isNotifPopoverOpen, setIsNotifPopoverOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+  const [resetSeq, setResetSeq] = useState(0);
 
   // Store & Operator Settings State
   const [storeSettings, setStoreSettings] = useState<StoreGeneralSettings>(
@@ -829,6 +828,12 @@ export default function MercadosPadariasPage({
   const [customers, setCustomers] =
     useState<BookletCustomer[]>(initialCustomers);
   const [isCashierOpen, setIsCashierOpen] = useState(true);
+  const [cashierInitialFund, setCashierInitialFund] = useState(100);
+  const [cashierOpenedAtTime, setCashierOpenedAtTime] = useState("13:36:05 (05/03/2026)");
+  const [cashierMovements, setCashierMovements] = useState<CashierMovement[]>([]);
+  const [cashierClosings, setCashierClosings] = useState<CashierClosingRecord[]>(
+    FIGMA_DEFAULT_CLOSINGS,
+  );
   const [shiftSales, setShiftSales] = useState<ShiftSalesSummary>({
     cashSales: 100,
     pixSales: 245.6,
@@ -836,6 +841,10 @@ export default function MercadosPadariasPage({
     bookletSales: 250,
     salesCount: 6,
   });
+
+  // Active PDV sale in progress (persists across F5)
+  const [pdvCart, setPdvCart] = useState<PosCartItem[]>([]);
+  const [pdvSelectedPayment, setPdvSelectedPayment] = useState<PosPaymentMethod>("cash");
 
   // Live Dashboard Sales & Best Selling State
   const [recordedSales, setRecordedSales] = useState<DashboardSale[]>(
@@ -845,15 +854,53 @@ export default function MercadosPadariasPage({
     initialData.bestSellingProducts,
   );
 
-  // Hidratação segura via localStorage apenas no cliente (quando não há props customizadas)
+  // Hidratação segura via localStorage + URL (?aba=) no cliente para preservar o fluxo ao pressionar F5
   useEffect(() => {
-    if (!initialProducts) {
+    if (!initialProducts && typeof window !== "undefined") {
+      const urlParams = new URLSearchParams(window.location.search);
+      const urlTab = urlParams.get("aba");
       const persisted = loadPersistedErpState();
+
       if (persisted) {
         setProducts(syncProductsFromBatches(persisted.products, persisted.batches));
         setBatches(persisted.batches);
         setMovements(persisted.movements);
         setPromotions(persisted.promotions);
+
+        if (persisted.selectedPeriod) setSelectedPeriod(persisted.selectedPeriod);
+        if (persisted.inventorySubTab) setInventorySubTab(persisted.inventorySubTab);
+        if (persisted.settingsTab) setSettingsTab(persisted.settingsTab);
+        if (persisted.suppliers) setSuppliers(persisted.suppliers);
+        if (persisted.customers) setCustomers(persisted.customers);
+        if (persisted.storeSettings) setStoreSettings(persisted.storeSettings);
+
+        const nextOperators = persisted.operators ?? DEFAULT_OPERATORS;
+        if (persisted.operators) setOperators(persisted.operators);
+        if (persisted.currentOperatorId) {
+          const matchedOp = nextOperators.find((op) => op.id === persisted.currentOperatorId);
+          if (matchedOp) setCurrentOperator(matchedOp);
+        }
+
+        if (persisted.isCashierOpen !== undefined) setIsCashierOpen(persisted.isCashierOpen);
+        if (persisted.cashierInitialFund !== undefined) {
+          setCashierInitialFund(persisted.cashierInitialFund);
+        }
+        if (persisted.cashierOpenedAtTime) {
+          setCashierOpenedAtTime(persisted.cashierOpenedAtTime);
+        }
+        if (persisted.cashierMovements) setCashierMovements(persisted.cashierMovements);
+        if (persisted.cashierClosings) setCashierClosings(persisted.cashierClosings);
+        if (persisted.shiftSales) setShiftSales(persisted.shiftSales);
+        if (persisted.recordedSales) setRecordedSales(persisted.recordedSales);
+        if (persisted.bestSellers) setBestSellers(persisted.bestSellers);
+        if (persisted.pdvCart) setPdvCart(persisted.pdvCart);
+        if (persisted.pdvSelectedPayment) setPdvSelectedPayment(persisted.pdvSelectedPayment);
+      }
+
+      if (isValidMarketMenuId(urlTab)) {
+        setActiveMenu(urlTab);
+      } else if (persisted?.activeMenu) {
+        setActiveMenu(persisted.activeMenu);
       }
     }
     setHasHydratedStorage(true);
@@ -862,8 +909,69 @@ export default function MercadosPadariasPage({
 
   useEffect(() => {
     if (!hasHydratedStorage || initialProducts) return;
-    savePersistedErpState({ products, batches, movements, promotions });
-  }, [batches, hasHydratedStorage, initialProducts, movements, products, promotions]);
+    savePersistedErpState({
+      products,
+      batches,
+      movements,
+      promotions,
+      activeMenu,
+      selectedPeriod,
+      inventorySubTab,
+      settingsTab,
+      suppliers,
+      customers,
+      storeSettings,
+      operators,
+      currentOperatorId: currentOperator.id,
+      isCashierOpen,
+      cashierInitialFund,
+      cashierOpenedAtTime,
+      cashierMovements,
+      cashierClosings,
+      shiftSales,
+      recordedSales,
+      bestSellers,
+      pdvCart,
+      pdvSelectedPayment,
+    });
+  }, [
+    activeMenu,
+    batches,
+    bestSellers,
+    cashierClosings,
+    cashierInitialFund,
+    cashierMovements,
+    cashierOpenedAtTime,
+    currentOperator.id,
+    customers,
+    hasHydratedStorage,
+    initialProducts,
+    inventorySubTab,
+    isCashierOpen,
+    movements,
+    operators,
+    pdvCart,
+    pdvSelectedPayment,
+    products,
+    promotions,
+    recordedSales,
+    selectedPeriod,
+    settingsTab,
+    shiftSales,
+    storeSettings,
+    suppliers,
+  ]);
+
+  // Mantém a aba ativa sincronizada na URL (?aba=...) para que F5 preserve exatamente a tela atual
+  useEffect(() => {
+    if (!hasHydratedStorage || initialProducts || typeof window === "undefined") return;
+    if (!window.location.pathname.includes("/modulos/mercados-padarias")) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("aba") !== activeMenu) {
+      url.searchParams.set("aba", activeMenu);
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [activeMenu, hasHydratedStorage, initialProducts]);
 
   useEffect(() => {
     if (!isSwitchOperatorOpen) return;
@@ -1303,6 +1411,30 @@ export default function MercadosPadariasPage({
     setMovements(INITIAL_ERP_MOVEMENTS);
     setPromotions(INITIAL_ERP_PROMOTIONS);
     setSuppliers(INITIAL_ERP_SUPPLIERS);
+    setCustomers(FIGMA_DEFAULT_CUSTOMERS);
+    setStoreSettings(DEFAULT_STORE_SETTINGS);
+    setOperators(DEFAULT_OPERATORS);
+    setCurrentOperator(DEFAULT_OPERATORS[1]);
+    setIsCashierOpen(true);
+    setCashierInitialFund(100);
+    setCashierOpenedAtTime("13:36:05 (05/03/2026)");
+    setCashierMovements([]);
+    setCashierClosings(FIGMA_DEFAULT_CLOSINGS);
+    setShiftSales({
+      cashSales: 100,
+      pixSales: 245.6,
+      cardSales: 55,
+      bookletSales: 250,
+      salesCount: 6,
+    });
+    setRecordedSales(initialData.sales);
+    setBestSellers(initialData.bestSellingProducts);
+    setPdvCart([]);
+    setPdvSelectedPayment("cash");
+    setInventorySubTab("produtos");
+    setSettingsTab("general");
+    setSelectedPeriod("all");
+    setResetSeq((n) => n + 1);
     setIsResetConfirmOpen(false);
     setIsUserMenuOpen(false);
   };
@@ -1850,6 +1982,10 @@ export default function MercadosPadariasPage({
               terminalName={storeSettings.terminalName}
               isCashierOpen={isCashierOpen}
               catalog={posCatalog}
+              cart={pdvCart}
+              onCartChange={setPdvCart}
+              selectedPayment={pdvSelectedPayment}
+              onSelectedPaymentChange={setPdvSelectedPayment}
               promotions={promotions}
               bookletCustomers={customers}
               storeSettings={storeSettings}
@@ -1859,12 +1995,22 @@ export default function MercadosPadariasPage({
             />
           ) : activeMenu === "caixa" ? (
             <CashierScreen
+              key={`${hasHydratedStorage ? "hydrated" : "initial"}-${resetSeq}`}
               operatorName={`${currentOperator.name} (${formatOperatorRoleLabel(currentOperator.role)})`}
               initialIsOpen={isCashierOpen}
-              initialFundAmount={100}
+              initialFundAmount={cashierInitialFund}
+              initialOpenedAtTime={cashierOpenedAtTime}
+              initialMovements={cashierMovements}
               shiftSales={shiftSales}
-              initialClosings={FIGMA_DEFAULT_CLOSINGS}
+              initialClosings={cashierClosings}
               onShiftStatusChange={setIsCashierOpen}
+              onCashierStateChange={(snapshot) => {
+                setIsCashierOpen(snapshot.isCashierOpen);
+                setCashierInitialFund(snapshot.initialFund);
+                setCashierOpenedAtTime(snapshot.openedAtTime);
+                setCashierMovements(snapshot.movements);
+                setCashierClosings(snapshot.closingHistory);
+              }}
             />
           ) : activeMenu === "produtos" ? (
             <ProductsScreen
@@ -1888,6 +2034,8 @@ export default function MercadosPadariasPage({
               movements={movements}
               suppliers={suppliers}
               operatorName={currentOperator.name}
+              activeTab={inventorySubTab}
+              onActiveTabChange={setInventorySubTab}
               initialOpenBarcodeEntry={openBarcodeEntryOnStock}
               onConfirmBarcodeEntries={handleConfirmBarcodeEntries}
               onConfirmStockAdjust={handleConfirmStockAdjust}
@@ -1923,6 +2071,8 @@ export default function MercadosPadariasPage({
             <SettingsScreen
               settings={storeSettings}
               operators={operators}
+              activeTab={settingsTab}
+              onActiveTabChange={setSettingsTab}
               onSaveSettings={setStoreSettings}
               onSaveOperator={(op, isEdit) => {
                 setOperators((curr) =>

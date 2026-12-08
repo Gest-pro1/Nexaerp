@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import MercadosPadariasPage from "@/app/modulos/mercados-padarias/page";
 import SuppliersScreen from "@/app/modulos/mercados-padarias/suppliers-screen";
 import SettingsScreen from "@/app/modulos/mercados-padarias/settings-screen";
@@ -14,6 +14,10 @@ vi.mock("next/image", () => ({
 }));
 
 describe("Módulo Mercados e Padarias - Novas Telas e Funcionalidades", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("navega para Produtos, Estoque, Promoções, Fornecedores e Configurações pela barra lateral do módulo", () => {
     render(<MercadosPadariasPage />);
 

@@ -68,6 +68,8 @@ export interface InventoryScreenProps {
   suppliers?: InventorySupplier[];
   operatorName?: string;
   referenceDate?: Date;
+  activeTab?: "produtos" | "movimentacoes";
+  onActiveTabChange?: (tab: "produtos" | "movimentacoes") => void;
   initialOpenBarcodeEntry?: boolean;
   onConfirmBarcodeEntries?: (items: BarcodeEntryConfirmItem[]) => void;
   onConfirmStockAdjust?: (payload: StockAdjustConfirmPayload) => void;
@@ -91,6 +93,8 @@ export default function InventoryScreen({
   suppliers: controlledSuppliers,
   operatorName = "Carlos Mendes",
   referenceDate,
+  activeTab: controlledActiveTab,
+  onActiveTabChange,
   initialOpenBarcodeEntry = false,
   onConfirmBarcodeEntries,
   onConfirmStockAdjust,
@@ -124,7 +128,12 @@ export default function InventoryScreen({
   const batches = controlledBatches ?? localBatches;
   const movements = controlledMovements ?? localMovements;
 
-  const [activeTab, setActiveTab] = useState<"produtos" | "movimentacoes">("produtos");
+  const [localActiveTab, setLocalActiveTab] = useState<"produtos" | "movimentacoes">("produtos");
+  const activeTab = controlledActiveTab ?? localActiveTab;
+  const setActiveTab = (tab: "produtos" | "movimentacoes") => {
+    if (!controlledActiveTab) setLocalActiveTab(tab);
+    onActiveTabChange?.(tab);
+  };
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
   const [expandedProductIds, setExpandedProductIds] = useState<string[]>([]);

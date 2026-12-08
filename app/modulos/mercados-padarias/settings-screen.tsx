@@ -40,6 +40,8 @@ export interface SettingsScreenProps {
   settings?: StoreGeneralSettings;
   initialOperators?: SystemOperator[];
   operators?: SystemOperator[];
+  activeTab?: SettingsTab;
+  onActiveTabChange?: (tab: SettingsTab) => void;
   onSaveSettings?: (settings: StoreGeneralSettings) => void;
   onSaveOperator?: (operator: SystemOperator, isEdit: boolean) => void;
   onDeleteOperator?: (operatorId: string) => void;
@@ -107,11 +109,18 @@ export default function SettingsScreen({
   settings: controlledSettings,
   initialOperators = DEFAULT_OPERATORS,
   operators: controlledOperators,
+  activeTab: controlledActiveTab,
+  onActiveTabChange,
   onSaveSettings,
   onSaveOperator,
   onDeleteOperator,
 }: SettingsScreenProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [localActiveTab, setLocalActiveTab] = useState<SettingsTab>("general");
+  const activeTab = controlledActiveTab ?? localActiveTab;
+  const setActiveTab = (tab: SettingsTab) => {
+    if (!controlledActiveTab) setLocalActiveTab(tab);
+    onActiveTabChange?.(tab);
+  };
   const [internalSettings, setInternalSettings] =
     useState<StoreGeneralSettings>(initialSettings);
   const storeSettings = controlledSettings ?? internalSettings;
