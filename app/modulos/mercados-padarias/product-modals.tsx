@@ -431,7 +431,7 @@ export function ProductFormModal({
 
 const PACKAGING_PRESETS: { label: string; unitCode: string; factorToBase: number }[] = [
   { label: "Unidade", unitCode: "UN", factorToBase: 1 },
-  { label: "Peça", unitCode: "PC", factorToBase: 1 },
+  { label: "Peça", unitCode: "PÇ", factorToBase: 1 },
   { label: "Pacote c/ 6", unitCode: "PCT", factorToBase: 6 },
   { label: "Fardo c/ 6", unitCode: "FD", factorToBase: 6 },
   { label: "Fardo c/ 12", unitCode: "FD", factorToBase: 12 },
@@ -680,7 +680,7 @@ export function PackagingModal({
                   onClick={() => handleApplyPreset(preset)}
                   className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#203f9f] hover:text-[#203f9f]"
                 >
-                  {preset.label}
+                  {preset.label} ({preset.unitCode})
                 </button>
               ))}
             </div>
@@ -710,22 +710,21 @@ export function PackagingModal({
                 <label htmlFor="pkg-unit-code" className="block text-[11px] font-semibold text-slate-700">
                   Sigla *
                 </label>
-                <input
+                <select
                   id="pkg-unit-code"
-                  type="text"
-                  maxLength={6}
-                  list="pkg-unit-codes"
                   value={unitCode}
                   onChange={(e) => setUnitCode(e.target.value)}
-                  className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 px-3 font-mono text-[12px] uppercase text-slate-800 focus:border-[#203f9f] focus:outline-none"
-                />
-                <datalist id="pkg-unit-codes">
+                  className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 bg-white px-2.5 text-[12px] font-medium text-slate-800 focus:border-[#203f9f] focus:outline-none"
+                >
+                  {unitCode && !INVENTORY_UNITS.some((u) => u.value === unitCode) && (
+                    <option value={unitCode}>{unitCode}</option>
+                  )}
                   {INVENTORY_UNITS.map((unitOption) => (
                     <option key={unitOption.value} value={unitOption.value}>
                       {unitOption.label}
                     </option>
                   ))}
-                </datalist>
+                </select>
               </div>
               <div>
                 <label htmlFor="pkg-factor" className="block text-[11px] font-semibold text-slate-700">

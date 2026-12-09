@@ -108,10 +108,8 @@ export const INVENTORY_UNITS: { value: InventoryUnit; label: string }[] = [
   { value: "L", label: "L - Litro" },
   { value: "PCT", label: "PCT - Pacote" },
   { value: "FD", label: "FD - Fardo" },
-  { value: "FARDO", label: "FARDO - Fardo" },
   { value: "CX", label: "CX - Caixa" },
   { value: "KIT", label: "KIT - Kit" },
-  { value: "PC", label: "PC - Peça" },
   { value: "PÇ", label: "PÇ - Peça" },
 ];
 

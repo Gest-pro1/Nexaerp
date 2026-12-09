@@ -540,13 +540,13 @@ describe("Siglas de Unidade (PCT, FD/FARDO, KIT, PC/PÇ) em Produtos e Estoque",
     for (const label of [
       "PCT - Pacote",
       "FD - Fardo",
-      "FARDO - Fardo",
       "KIT - Kit",
-      "PC - Peça",
       "PÇ - Peça",
     ]) {
       expect(within(unitSelect).getByRole("option", { name: label })).toBeInTheDocument();
     }
+    expect(within(unitSelect).queryByRole("option", { name: "FARDO - Fardo" })).not.toBeInTheDocument();
+    expect(within(unitSelect).queryByRole("option", { name: "PC - Peça" })).not.toBeInTheDocument();
 
     fireEvent.change(within(prodDialog).getByLabelText(/Nome do Produto \*/i), {
       target: { value: "Kit Café + Filtro" },
@@ -562,19 +562,49 @@ describe("Siglas de Unidade (PCT, FD/FARDO, KIT, PC/PÇ) em Produtos e Estoque",
 
     expect(screen.getByText("Kit Café + Filtro")).toBeInTheDocument();
 
-    // 2. Estoque -> Filtro de unidade e Entrada por Bip com escolha de sigla (PÇ / FARDO / etc.)
+    // 1b. Produtos -> Vincular Embalagens & Códigos de Barras -> Select Sigla *
+    fireEvent.click(
+      screen.getByRole("button", { name: /Adicionar embalagem Kit Café \+ Filtro/i }),
+    );
+    const pkgDialog = screen.getByRole("dialog", {
+      name: /Vincular Embalagens & Códigos de Barras/i,
+    });
+    const pkgUnitSelect = within(pkgDialog).getByLabelText(/Sigla \*/i) as HTMLSelectElement;
+    expect(pkgUnitSelect.tagName).toBe("SELECT");
+    for (const label of [
+      "UN - Unidade",
+      "KG - Quilograma",
+      "L - Litro",
+      "PCT - Pacote",
+      "FD - Fardo",
+      "CX - Caixa",
+      "KIT - Kit",
+      "PÇ - Peça",
+    ]) {
+      expect(within(pkgUnitSelect).getByRole("option", { name: label })).toBeInTheDocument();
+    }
+    expect(within(pkgUnitSelect).queryByRole("option", { name: "FARDO - Fardo" })).not.toBeInTheDocument();
+    expect(within(pkgUnitSelect).queryByRole("option", { name: "PC - Peça" })).not.toBeInTheDocument();
+    fireEvent.change(pkgUnitSelect, { target: { value: "FD" } });
+    fireEvent.change(within(pkgDialog).getByLabelText(/Código de Barras \*/i), {
+      target: { value: "17898888000330" },
+    });
+    fireEvent.click(within(pkgDialog).getByRole("button", { name: /Vincular Embalagem/i }));
+    expect(within(pkgDialog).getByText(/FD ×12/)).toBeInTheDocument();
+    fireEvent.click(within(pkgDialog).getAllByRole("button", { name: "Fechar" })[0]);
+
+    // 2. Estoque -> Filtro de unidade e Entrada por Bip com escolha de sigla (PÇ / FD / etc.)
     fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
     const stockUnitFilter = screen.getByLabelText("Filtrar unidade no estoque");
     for (const label of [
       "PCT - Pacote",
       "FD - Fardo",
-      "FARDO - Fardo",
       "KIT - Kit",
-      "PC - Peça",
       "PÇ - Peça",
     ]) {
       expect(within(stockUnitFilter).getByRole("option", { name: label })).toBeInTheDocument();
     }
+    expect(within(stockUnitFilter).queryByRole("option", { name: "PC - Peça" })).not.toBeInTheDocument();
 
     fireEvent.change(stockUnitFilter, { target: { value: "KIT" } });
     expect(screen.getByText("Produtos por Categorias (1)")).toBeInTheDocument();
@@ -591,13 +621,13 @@ describe("Siglas de Unidade (PCT, FD/FARDO, KIT, PC/PÇ) em Produtos e Estoque",
     for (const label of [
       "PCT - Pacote",
       "FD - Fardo",
-      "FARDO - Fardo",
       "KIT - Kit",
-      "PC - Peça",
       "PÇ - Peça",
     ]) {
       expect(within(entryUnitSelect).getByRole("option", { name: label })).toBeInTheDocument();
     }
+    expect(within(entryUnitSelect).queryByRole("option", { name: "FARDO - Fardo" })).not.toBeInTheDocument();
+    expect(within(entryUnitSelect).queryByRole("option", { name: "PC - Peça" })).not.toBeInTheDocument();
 
     fireEvent.change(entryUnitSelect, { target: { value: "PÇ" } });
     expect(within(bipDialog).getByText("Qtd (PÇ) *")).toBeInTheDocument();

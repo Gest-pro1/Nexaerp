@@ -352,7 +352,7 @@ export function BarcodeEntryModal({
               Entrada de Estoque por Bip (Custo + Margem → Venda)
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Bipe a unidade, pacote (PCT), fardo (FD/FARDO), kit (KIT), peça (PC/PÇ) ou caixa (CX); a conversão e o markup divisor são automáticos.
+              Bipe a unidade, pacote (PCT), fardo (FD), kit (KIT), peça (PÇ) ou caixa (CX); a conversão e o markup divisor são automáticos.
             </p>
           </div>
           <button
