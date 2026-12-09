@@ -21,9 +21,11 @@ import {
   type StockMovementRecord,
 } from "@/lib/market-inventory";
 import {
+  computePackagingStockBreakdown,
   computeStockAlerts,
   ensureProductPackagings,
   formatIsoDateToBr,
+  getAllPackagingBreakdowns,
   getBatchExpiryStatus,
   getProductSellableStock,
   getProductTotalStock,
@@ -138,6 +140,7 @@ export default function InventoryScreen({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
   const [selectedUnit, setSelectedUnit] = useState("ALL");
+  const [packagingViewUnit, setPackagingViewUnit] = useState("BASE");
   const [expandedProductIds, setExpandedProductIds] = useState<string[]>([]);
   const [movPage, setMovPage] = useState(1);
 
@@ -427,6 +430,20 @@ export default function InventoryScreen({
                   </option>
                 ))}
               </select>
+
+              <select
+                aria-label="Visão de embalagem no estoque"
+                value={packagingViewUnit}
+                onChange={(e) => setPackagingViewUnit(e.target.value)}
+                className="h-[36px] rounded-[8px] border border-[#203f9f]/30 bg-blue-50/40 px-3 text-[12px] font-semibold text-[#203f9f]"
+              >
+                <option value="BASE">Visão: Unidade Base</option>
+                {INVENTORY_UNITS.map((unitOption) => (
+                  <option key={unitOption.value} value={unitOption.value}>
+                    Visão: {unitOption.label}
+                  </option>
+                ))}
+              </select>
             </>
           )}
         </div>
@@ -500,6 +517,16 @@ export default function InventoryScreen({
                     const earliestExp = earliestDated
                       ? getBatchExpiryStatus(earliestDated.expiryDate, refDate)
                       : { status: "none" as const, daysRemaining: null };
+                    const allBreakdowns = getAllPackagingBreakdowns(totalStock, product);
+                    const secondaryBreakdowns = allBreakdowns.filter(
+                      (b) => b.packaging.factorToBase > 1,
+                    );
+                    const preferredViewBreakdown =
+                      packagingViewUnit !== "BASE"
+                        ? allBreakdowns.find(
+                            (b) => b.packaging.unitCode.toUpperCase() === packagingViewUnit,
+                          ) ?? null
+                        : null;
 
                     return (
                       <Fragment key={product.id}>
@@ -545,7 +572,24 @@ export default function InventoryScreen({
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-slate-400">
+                            {preferredViewBreakdown && (
+                              <span className="mt-0.5 block font-mono text-[11px] font-bold text-[#203f9f]">
+                                {preferredViewBreakdown.formatted} ({totalStock} {product.unit})
+                              </span>
+                            )}
+                            {secondaryBreakdowns.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {secondaryBreakdowns.map((bd) => (
+                                  <span
+                                    key={bd.packaging.id}
+                                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-600"
+                                  >
+                                    {bd.formatted}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <span className="mt-0.5 block text-[10px] text-slate-400">
                               Vendável: {sellableStock} {product.unit} (Mín: {product.minStock})
                             </span>
                           </td>
@@ -617,7 +661,26 @@ export default function InventoryScreen({
 
                         {isExpanded && (
                           <tr className="bg-slate-50/80">
-                            <td colSpan={7} className="px-6 py-3">
+                            <td colSpan={7} className="px-6 py-3 space-y-2.5">
+                              <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-slate-200 bg-white px-3 py-2 text-[11px]">
+                                <span className="font-bold text-slate-700">
+                                  Visão Multi-Embalagem do Saldo:
+                                </span>
+                                {allBreakdowns.map((bd) => (
+                                  <span
+                                    key={bd.packaging.id}
+                                    className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                      bd.packaging.isBase
+                                        ? "bg-slate-100 text-slate-700"
+                                        : "bg-blue-50 text-[#203f9f]"
+                                    }`}
+                                  >
+                                    {bd.packaging.label} (×{bd.packaging.factorToBase}):{" "}
+                                    <strong>{bd.formatted}</strong>
+                                  </span>
+                                ))}
+                              </div>
+
                               <div className="overflow-hidden rounded-[8px] border border-slate-200 bg-white">
                                 {prodBatches.length === 0 ? (
                                   <p className="p-4 text-center text-[11px] text-slate-400">
@@ -644,9 +707,11 @@ export default function InventoryScreen({
                                         );
                                         const packEquiv =
                                           secondaryPkg && secondaryPkg.factorToBase > 1
-                                            ? `${Math.floor(
-                                                batch.quantityBase / secondaryPkg.factorToBase,
-                                              )} ${secondaryPkg.unitCode}`
+                                            ? computePackagingStockBreakdown(
+                                                batch.quantityBase,
+                                                secondaryPkg,
+                                                product.unit,
+                                              ).formatted
                                             : null;
 
                                         return (

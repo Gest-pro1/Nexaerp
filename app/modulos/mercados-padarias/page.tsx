@@ -492,6 +492,7 @@ export default function MercadosPadariasPage({
           sellableStockQuantity: sellableStock,
           expiredStockQuantity: expiredStock,
           packagings: ensureProductPackagings(p),
+          allowPackageBreak: p.allowPackageBreak,
           active: p.active !== false,
         };
       }),
@@ -745,15 +746,17 @@ export default function MercadosPadariasPage({
       });
       nextBatches = result.batches;
       if (result.deducted > 0) {
+        const pkg = payload.packaging;
+        const factor = pkg?.factorToBase && pkg.factorToBase > 0 ? pkg.factorToBase : 1;
         movEntry = {
-          id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `mov-${Date.now()}`,
           productId: target.id,
           productName: target.description,
           type: "SAIDA",
-          packagingLabel: "Unidade Base",
-          unitCode: target.unit,
-          factorToBase: 1,
-          rawQuantity: result.deducted,
+          packagingLabel: pkg?.label ?? "Unidade Base",
+          unitCode: pkg?.unitCode ?? target.unit,
+          factorToBase: factor,
+          rawQuantity: payload.rawQuantity ?? (factor > 1 ? result.deducted / factor : result.deducted),
           baseQuantityDelta: -result.deducted,
           baseUnit: target.unit,
           unitCost: target.unitCost,

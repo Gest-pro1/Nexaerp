@@ -902,6 +902,8 @@ export interface StockAdjustConfirmPayload {
   productId: string;
   mode: "SAIDA" | "AJUSTE";
   quantity: number;
+  rawQuantity?: number;
+  packaging?: ProductPackaging;
   reason: string;
 }
 
@@ -927,6 +929,7 @@ export function StockAdjustModal({
   const titleId = useId();
   const [mode, setMode] = useState<"SAIDA" | "AJUSTE">(initialMode);
   const [productId, setProductId] = useState("");
+  const [packagingId, setPackagingId] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -937,6 +940,10 @@ export function StockAdjustModal({
     const chosenId = initialProductId || products[0]?.id || "";
     setMode(initialMode);
     setProductId(chosenId);
+    const chosenProd = products.find((p) => p.id === chosenId) ?? products[0];
+    const pkgs = chosenProd ? ensureProductPackagings(chosenProd) : [];
+    const basePkg = pkgs.find((p) => p.isBase || p.factorToBase === 1) ?? pkgs[0];
+    setPackagingId(basePkg?.id ?? "");
     const currStock = chosenId ? getCurrentStock(chosenId) : 0;
     setQuantity(initialMode === "AJUSTE" ? String(currStock) : "1");
     setReason("");
@@ -946,6 +953,19 @@ export function StockAdjustModal({
 
   const selectedProduct = products.find((p) => p.id === productId) ?? products[0] ?? null;
   const currentStock = selectedProduct ? getCurrentStock(selectedProduct.id) : 0;
+  const availablePackagings = selectedProduct
+    ? ensureProductPackagings(selectedProduct)
+    : [];
+  const selectedPackaging =
+    mode === "SAIDA"
+      ? availablePackagings.find((p) => p.id === packagingId) ??
+        availablePackagings[0] ??
+        null
+      : null;
+  const activeFactor =
+    mode === "SAIDA" && selectedPackaging
+      ? Math.max(1, selectedPackaging.factorToBase)
+      : 1;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -965,8 +985,13 @@ export function StockAdjustModal({
       return;
     }
 
-    if (mode === "SAIDA" && parsedQty > currentStock) {
-      setError(`Quantidade superior ao saldo atual (${currentStock} ${selectedProduct.unit}).`);
+    const roundedRaw = Math.round(parsedQty);
+    const baseQuantity = mode === "SAIDA" ? roundedRaw * activeFactor : roundedRaw;
+
+    if (mode === "SAIDA" && baseQuantity > currentStock) {
+      setError(
+        `Quantidade solicitada (${baseQuantity} ${selectedProduct.unit}) superior ao saldo atual (${currentStock} ${selectedProduct.unit}).`,
+      );
       return;
     }
 
@@ -979,7 +1004,9 @@ export function StockAdjustModal({
     onConfirm({
       productId: selectedProduct.id,
       mode,
-      quantity: Math.round(parsedQty),
+      quantity: baseQuantity,
+      rawQuantity: mode === "SAIDA" ? roundedRaw : undefined,
+      packaging: mode === "SAIDA" ? (selectedPackaging ?? undefined) : undefined,
       reason: cleanReason,
     });
     onClose();
@@ -1060,6 +1087,10 @@ export function StockAdjustModal({
               onChange={(e) => {
                 const nextId = e.target.value;
                 setProductId(nextId);
+                const nextProd = products.find((p) => p.id === nextId);
+                const nextPkgs = nextProd ? ensureProductPackagings(nextProd) : [];
+                const nextBase = nextPkgs.find((p) => p.isBase || p.factorToBase === 1) ?? nextPkgs[0];
+                setPackagingId(nextBase?.id ?? "");
                 if (mode === "AJUSTE") {
                   setQuantity(String(getCurrentStock(nextId)));
                 }
@@ -1074,10 +1105,30 @@ export function StockAdjustModal({
             </select>
           </div>
 
+          {mode === "SAIDA" && availablePackagings.length > 1 && (
+            <div>
+              <label htmlFor="adj-pkg" className="block text-[11px] font-semibold text-slate-700">
+                Embalagem da Baixa
+              </label>
+              <select
+                id="adj-pkg"
+                value={selectedPackaging?.id ?? ""}
+                onChange={(e) => setPackagingId(e.target.value)}
+                className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 bg-white px-2.5 text-[12px] text-slate-800"
+              >
+                {availablePackagings.map((pkg) => (
+                  <option key={pkg.id} value={pkg.id}>
+                    {pkg.label} ({pkg.unitCode} ×{pkg.factorToBase} {selectedProduct?.unit ?? "UN"})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div>
             <label htmlFor="adj-qty" className="block text-[11px] font-semibold text-slate-700">
               {mode === "SAIDA"
-                ? `Quantidade a Baixar (${selectedProduct?.unit ?? "UN"}) *`
+                ? `Quantidade a Baixar (${selectedPackaging?.unitCode ?? selectedProduct?.unit ?? "UN"}) *`
                 : `Nova Quantidade Contada (${selectedProduct?.unit ?? "UN"}) *`}
             </label>
             <input
@@ -1088,6 +1139,12 @@ export function StockAdjustModal({
               onChange={(e) => setQuantity(e.target.value)}
               className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 px-3 text-[12px] font-bold text-slate-800"
             />
+            {mode === "SAIDA" && activeFactor > 1 && (
+              <p className="mt-1 text-[10px] font-semibold text-[#203f9f]">
+                Baixa automática na Unidade Base:{" "}
+                {(Math.max(0, Math.round(Number(quantity) || 0)) * activeFactor)} {selectedProduct?.unit ?? "UN"}
+              </p>
+            )}
           </div>
 
           <div>

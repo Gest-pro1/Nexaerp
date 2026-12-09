@@ -24,6 +24,8 @@ export interface BookletCustomer {
   balance: number;
   dueDay: string;
   notes: string;
+  preferredPackagingUnit?: string;
+  allowPackageBreak?: boolean;
   createdAt: string;
   entries: BookletEntry[];
 }

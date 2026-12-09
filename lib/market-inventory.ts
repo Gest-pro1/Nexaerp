@@ -1,11 +1,14 @@
 export type InventoryUnit =
   | "UN"
   | "KG"
+  | "G"
   | "L"
   | "PCT"
+  | "DP"
   | "FD"
   | "FARDO"
   | "CX"
+  | "PLT"
   | "KIT"
   | "PC"
   | "PÇ";
@@ -19,6 +22,7 @@ export interface ProductPackaging {
   barcode: string;
   factorToBase: number;
   salePriceOverride?: number;
+  marginPct?: number;
   isBase: boolean;
 }
 
@@ -55,6 +59,7 @@ export interface InventoryProduct {
   supplierId?: string;
   supplierName: string;
   active?: boolean;
+  allowPackageBreak?: boolean;
   packagings?: ProductPackaging[];
   freightChargesPct?: number;
   taxPct?: number;
@@ -105,10 +110,13 @@ export const INVENTORY_CATEGORIES: string[] = [
 export const INVENTORY_UNITS: { value: InventoryUnit; label: string }[] = [
   { value: "UN", label: "UN - Unidade" },
   { value: "KG", label: "KG - Quilograma" },
+  { value: "G", label: "G - Grama" },
   { value: "L", label: "L - Litro" },
   { value: "PCT", label: "PCT - Pacote" },
+  { value: "DP", label: "DP - Display" },
   { value: "FD", label: "FD - Fardo" },
   { value: "CX", label: "CX - Caixa" },
+  { value: "PLT", label: "PLT - Pallet" },
   { value: "KIT", label: "KIT - Kit" },
   { value: "PÇ", label: "PÇ - Peça" },
 ];
@@ -119,15 +127,21 @@ export function getInventoryUnitName(unit: string): string {
       return "Unidade";
     case "KG":
       return "Quilo (Base)";
+    case "G":
+      return "Grama";
     case "L":
       return "Litro (Base)";
     case "PCT":
       return "Pacote";
+    case "DP":
+      return "Display";
     case "FD":
     case "FARDO":
       return "Fardo";
     case "CX":
       return "Caixa";
+    case "PLT":
+      return "Pallet";
     case "KIT":
       return "Kit";
     case "PC":

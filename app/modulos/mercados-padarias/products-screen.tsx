@@ -14,7 +14,9 @@ import {
 } from "@heroicons/react/24/outline";
 import { INVENTORY_CATEGORIES, type InventoryProduct, type ProductPackaging } from "@/lib/market-inventory";
 import {
+  calcPackagingMarginPct,
   calcPackagingRegularPrice,
+  computePackagingStockBreakdown,
   ensureProductPackagings,
   getActivePromotionForProduct,
   getBestPromotionForPackaging,
@@ -235,11 +237,16 @@ export default function ProductsScreen({
                         </td>
 
                         <td className="px-3 py-3">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-slate-800">{product.description}</span>
                             {product.active === false && (
                               <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
                                 Inativo
+                              </span>
+                            )}
+                            {product.allowPackageBreak === false && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                Sem quebra
                               </span>
                             )}
                           </div>
@@ -367,8 +374,9 @@ export default function ProductsScreen({
                                     <th className="px-3 py-2 font-semibold">Embalagem</th>
                                     <th className="px-3 py-2 font-semibold">Sigla</th>
                                     <th className="px-3 py-2 font-semibold">Fator de Conversão</th>
+                                    <th className="px-3 py-2 font-semibold">Saldo Equivalente</th>
                                     <th className="px-3 py-2 font-semibold">Código de Barras (EAN)</th>
-                                    <th className="px-3 py-2 font-semibold">Preço de Venda</th>
+                                    <th className="px-3 py-2 font-semibold">Preço / Margem</th>
                                     <th className="px-3 py-2 text-right font-semibold">Remover</th>
                                   </tr>
                                 </thead>
@@ -381,6 +389,16 @@ export default function ProductsScreen({
                                       promotions,
                                     );
                                     const finalPrice = bestPromo ? bestPromo.finalPrice : regPrice;
+                                    const breakdown = computePackagingStockBreakdown(
+                                      totalStock,
+                                      pkg,
+                                      product.unit,
+                                    );
+                                    const pkgMargin = calcPackagingMarginPct(
+                                      product.unitCost,
+                                      pkg,
+                                      regPrice,
+                                    );
 
                                     return (
                                       <tr key={pkg.id}>
@@ -396,23 +414,35 @@ export default function ProductsScreen({
                                         <td className="px-3 py-2 font-mono">
                                           ×{pkg.factorToBase} {product.unit}
                                         </td>
+                                        <td className="px-3 py-2 font-mono font-semibold text-[#203f9f]">
+                                          {breakdown.formatted}
+                                        </td>
                                         <td className="px-3 py-2 font-mono text-slate-600">
                                           {pkg.barcode}
                                         </td>
                                         <td className="px-3 py-2 font-mono font-bold text-slate-800">
-                                          {product.salePrice <= 0 ? (
+                                          {product.salePrice <= 0 && !pkg.salePriceOverride ? (
                                             "—"
-                                          ) : bestPromo && finalPrice < regPrice ? (
-                                            <span>
-                                              <span className="text-[#008f58]">
-                                                {formatCurrency(finalPrice)}
-                                              </span>{" "}
-                                              <span className="text-[10px] font-normal text-slate-400 line-through">
-                                                {formatCurrency(regPrice)}
-                                              </span>
-                                            </span>
                                           ) : (
-                                            formatCurrency(regPrice)
+                                            <div>
+                                              {bestPromo && finalPrice < regPrice ? (
+                                                <span>
+                                                  <span className="text-[#008f58]">
+                                                    {formatCurrency(finalPrice)}
+                                                  </span>{" "}
+                                                  <span className="text-[10px] font-normal text-slate-400 line-through">
+                                                    {formatCurrency(regPrice)}
+                                                  </span>
+                                                </span>
+                                              ) : (
+                                                <span>{formatCurrency(regPrice)}</span>
+                                              )}
+                                              {pkgMargin !== 0 && (
+                                                <span className="block text-[10px] font-normal text-slate-500">
+                                                  Margem: {pkgMargin}%
+                                                </span>
+                                              )}
+                                            </div>
                                           )}
                                         </td>
                                         <td className="px-3 py-2 text-right">

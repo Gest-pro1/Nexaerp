@@ -40,8 +40,10 @@ import { type InventoryProduct, type ProductPackaging } from "@/lib/market-inven
 import {
   calcDiscountedUnitPrice,
   calcPackagingRegularPrice,
+  computePackagingStockBreakdown,
   getActivePromotionForProduct,
   getBestPromotionForPackaging,
+  validatePackageBreakRule,
   type Promotion,
 } from "@/lib/market-erp-flow";
 import {
@@ -141,6 +143,12 @@ export default function PdvScreen({
 
   const [searchAndBarcodeQuery, setSearchAndBarcodeQuery] = useState("");
   const [inputQuantity, setInputQuantity] = useState(1);
+  const [activeCustomerProfileId, setActiveCustomerProfileId] = useState("");
+  const activeCustomerProfile = useMemo(
+    () =>
+      bookletCustomers.find((c) => c.id === activeCustomerProfileId) ?? null,
+    [activeCustomerProfileId, bookletCustomers],
+  );
   const [scannerFeedback, setScannerFeedback] = useState<{
     type: "error" | "success";
     message: string;
@@ -454,6 +462,7 @@ export default function PdvScreen({
     expirationDate: "",
     supplierName: "",
     active: product.active,
+    allowPackageBreak: product.allowPackageBreak,
     packagings: product.packagings,
   });
 
@@ -509,6 +518,24 @@ export default function PdvScreen({
       showScannerFeedback({
         type: "error",
         message: `"${product.name}" não possui lotes válidos/vendáveis disponíveis.`,
+      });
+      return;
+    }
+
+    const breakCheck = validatePackageBreakRule({
+      sellableStockBase: maxSellable,
+      currentInCartBase: currentInCart,
+      requestedBaseUnits: addedUnits,
+      packaging: effectivePkg,
+      product: invProd,
+      customerAllowPackageBreak: activeCustomerProfile?.allowPackageBreak,
+    });
+    if (!breakCheck.allowed) {
+      showScannerFeedback({
+        type: "error",
+        message:
+          breakCheck.message ??
+          `Venda de "${product.name}" bloqueada pela regra de quebra de embalagem.`,
       });
       return;
     }
@@ -920,6 +947,26 @@ export default function PdvScreen({
             </div>
 
             <div className="flex items-center gap-2">
+              <select
+                aria-label="Perfil de cliente no PDV"
+                value={activeCustomerProfileId}
+                onChange={(event) => {
+                  setActiveCustomerProfileId(event.target.value);
+                  scheduleFocusBarcodeInput(false);
+                }}
+                className="h-[26px] max-w-[190px] rounded-full border border-slate-300 bg-white px-2.5 text-[10px] font-semibold text-slate-700 outline-none focus:border-[#203f9f]"
+              >
+                <option value="">Venda Balcão (Padrão)</option>
+                {bookletCustomers.map((customer) => (
+                  <option key={customer.id} value={customer.id}>
+                    {customer.name}
+                    {customer.preferredPackagingUnit
+                      ? ` (${customer.preferredPackagingUnit})`
+                      : ""}
+                  </option>
+                ))}
+              </select>
+
               <button
                 type="button"
                 onClick={() =>
@@ -1152,6 +1199,18 @@ export default function PdvScreen({
             const inCartQty = cart.find((c) => c.product.id === product.id)?.quantity ?? 0;
             const remainingSellable = Math.max(0, maxSellable - inCartQty);
             const pkgs = product.packagings ?? [];
+            const preferredPkg = activeCustomerProfile?.preferredPackagingUnit
+              ? pkgs.find(
+                  (pkg) => pkg.unitCode === activeCustomerProfile.preferredPackagingUnit,
+                )
+              : undefined;
+            const preferredBreakdown = preferredPkg
+              ? computePackagingStockBreakdown(
+                  remainingSellable,
+                  preferredPkg,
+                  product.unit ?? "UN",
+                )
+              : null;
 
             return (
               <div
@@ -1189,6 +1248,16 @@ export default function PdvScreen({
                       Disp: {remainingSellable} {product.unit ?? "UN"}
                     </span>
                   </div>
+
+                  {preferredBreakdown && (
+                    <div
+                      data-testid={`pdv-customer-pkg-${product.id}`}
+                      className="mt-1.5 rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#203f9f]"
+                    >
+                      {preferredBreakdown.formatted} ({remainingSellable}{" "}
+                      {product.unit ?? "UN"})
+                    </div>
+                  )}
                 </button>
 
                 <div className="mt-2.5 border-t border-slate-100 pt-2">

@@ -17,6 +17,7 @@ export interface PosProduct {
   sellableStockQuantity?: number;
   expiredStockQuantity?: number;
   packagings?: ProductPackaging[];
+  allowPackageBreak?: boolean;
   active?: boolean;
 }
 

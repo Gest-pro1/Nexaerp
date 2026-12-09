@@ -41,6 +41,7 @@ import {
   DEFAULT_STORE_SETTINGS,
   type StoreGeneralSettings,
 } from "@/lib/market-settings";
+import { INVENTORY_UNITS } from "@/lib/market-inventory";
 
 export type BookletScreenProps = {
   operatorName?: string;
@@ -67,6 +68,8 @@ type CustomerFormState = {
   creditLimit: string;
   dueDay: string;
   notes: string;
+  preferredPackagingUnit: string;
+  allowPackageBreak: boolean;
 };
 
 const EMPTY_CUSTOMER_FORM: CustomerFormState = {
@@ -77,6 +80,8 @@ const EMPTY_CUSTOMER_FORM: CustomerFormState = {
   creditLimit: "0,00",
   dueDay: "Todo dia 05",
   notes: "",
+  preferredPackagingUnit: "",
+  allowPackageBreak: true,
 };
 
 const formatCurrency = (value: number) =>
@@ -352,6 +357,8 @@ export default function BookletScreen({
       creditLimit: customer.creditLimit.toFixed(2).replace(".", ","),
       dueDay: customer.dueDay || "Todo dia 05",
       notes: customer.notes,
+      preferredPackagingUnit: customer.preferredPackagingUnit ?? "",
+      allowPackageBreak: customer.allowPackageBreak !== false,
     });
     setCustomerModalMode("edit");
   }
@@ -380,6 +387,8 @@ export default function BookletScreen({
         creditLimit,
         dueDay: customerForm.dueDay,
         notes: customerForm.notes.trim(),
+        preferredPackagingUnit: customerForm.preferredPackagingUnit || undefined,
+        allowPackageBreak: customerForm.allowPackageBreak,
       };
 
       if (!controlledCustomers) {
@@ -406,6 +415,8 @@ export default function BookletScreen({
       balance: 0,
       dueDay: customerForm.dueDay,
       notes: customerForm.notes.trim(),
+      preferredPackagingUnit: customerForm.preferredPackagingUnit || undefined,
+      allowPackageBreak: customerForm.allowPackageBreak,
       createdAt: formatLongDate(new Date()),
       entries: [],
     };
@@ -859,6 +870,51 @@ export default function BookletScreen({
                       </option>
                     ))}
                   </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-[11px] font-semibold text-slate-800">
+                  Embalagem Padrão de Compra
+                  <select
+                    aria-label="Embalagem Padrão de Compra"
+                    value={customerForm.preferredPackagingUnit}
+                    onChange={(event) =>
+                      setCustomerForm((prev) => ({
+                        ...prev,
+                        preferredPackagingUnit: event.target.value,
+                      }))
+                    }
+                    className="mt-1 h-[38px] w-full rounded-[6px] border border-slate-300 bg-[#f8fafc] px-3 text-[12px] font-normal text-slate-800 outline-none focus:border-[#0f766e] focus:bg-white"
+                  >
+                    <option value="">Padrão (Varejo)</option>
+                    {INVENTORY_UNITS.map((unit) => (
+                      <option key={unit.value} value={unit.value}>
+                        {unit.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-start gap-2 rounded-[6px] border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-800 sm:mt-5">
+                  <input
+                    type="checkbox"
+                    aria-label="Permitir Quebra de Embalagem"
+                    checked={customerForm.allowPackageBreak}
+                    onChange={(event) =>
+                      setCustomerForm((prev) => ({
+                        ...prev,
+                        allowPackageBreak: event.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0f766e] focus:ring-[#0f766e]"
+                  />
+                  <span>
+                    Permitir Quebra de Embalagem
+                    <span className="block text-[10px] font-normal text-slate-500">
+                      Desmarque para clientes de atacado que só compram embalagens fechadas.
+                    </span>
+                  </span>
                 </label>
               </div>
 

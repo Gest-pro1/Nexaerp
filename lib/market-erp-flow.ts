@@ -492,6 +492,157 @@ export function calcPackagingRegularPrice(
   return round2(product.salePrice * pkg.factorToBase);
 }
 
+export interface PackagingStockBreakdown {
+  packaging: ProductPackaging;
+  fullPackages: number;
+  remainderBase: number;
+  formatted: string;
+}
+
+/**
+ * Converte um saldo armazenado na Unidade Base (saldo_base) para a exibição automática
+ * em qualquer embalagem múltipla:
+ * - Embalagens fechadas: floor(saldo_base / fator_embalagem)
+ * - Sobras avulsas: saldo_base % fator_embalagem
+ */
+export function computePackagingStockBreakdown(
+  saldoBase: number,
+  packaging: ProductPackaging,
+  baseUnit: string,
+): PackagingStockBreakdown {
+  const safeSaldo = Number.isFinite(saldoBase) ? Math.max(0, Math.floor(saldoBase)) : 0;
+  const factor = Number.isFinite(packaging.factorToBase) && packaging.factorToBase > 1
+    ? Math.floor(packaging.factorToBase)
+    : 1;
+  const unitLabel = baseUnit || "UN";
+
+  if (factor <= 1) {
+    return {
+      packaging,
+      fullPackages: safeSaldo,
+      remainderBase: 0,
+      formatted: `${safeSaldo} ${packaging.unitCode || unitLabel}`,
+    };
+  }
+
+  const fullPackages = Math.floor(safeSaldo / factor);
+  const remainderBase = safeSaldo % factor;
+  const formatted =
+    remainderBase === 0
+      ? `${fullPackages} ${packaging.unitCode}`
+      : `${fullPackages} ${packaging.unitCode} + ${remainderBase} ${unitLabel}`;
+
+  return {
+    packaging,
+    fullPackages,
+    remainderBase,
+    formatted,
+  };
+}
+
+/**
+ * Retorna a visão multi-embalagem ordenada pelo fator de conversão (Unidade Base -> maiores embalagens).
+ */
+export function getAllPackagingBreakdowns(
+  saldoBase: number,
+  product: Pick<InventoryProduct, "id" | "unit" | "barcode" | "salePrice" | "packagings">,
+): PackagingStockBreakdown[] {
+  const packagings = [...ensureProductPackagings(product)].sort(
+    (a, b) => a.factorToBase - b.factorToBase,
+  );
+  return packagings.map((pkg) =>
+    computePackagingStockBreakdown(saldoBase, pkg, product.unit || "UN"),
+  );
+}
+
+/**
+ * Calcula a margem (%) independente da embalagem considerando Custo Base × Fator.
+ */
+export function calcPackagingMarginPct(
+  unitCostBase: number,
+  packaging: Pick<ProductPackaging, "factorToBase" | "marginPct">,
+  regularPrice: number,
+): number {
+  if (!Number.isFinite(regularPrice) || regularPrice <= 0) {
+    return typeof packaging.marginPct === "number" && Number.isFinite(packaging.marginPct)
+      ? Number(packaging.marginPct.toFixed(1))
+      : 0;
+  }
+  const safeCost = Number.isFinite(unitCostBase) && unitCostBase > 0 ? unitCostBase : 0;
+  const factor = Math.max(1, packaging.factorToBase || 1);
+  const pkgCost = safeCost * factor;
+  if (pkgCost <= 0) {
+    return typeof packaging.marginPct === "number" && Number.isFinite(packaging.marginPct)
+      ? Number(packaging.marginPct.toFixed(1))
+      : 0;
+  }
+  return Number((((regularPrice - pkgCost) / regularPrice) * 100).toFixed(1));
+}
+
+export interface PackageBreakValidationResult {
+  allowed: boolean;
+  looseAvailableBase?: number;
+  referencePackaging?: ProductPackaging;
+  message?: string;
+}
+
+/**
+ * Regra de Quebra de Embalagem:
+ * Quando o produto ou cliente bloqueia abertura de embalagens fechadas, impede vender
+ * frações que exigiriam "abrir" uma embalagem imediatamente superior disponível.
+ */
+export function validatePackageBreakRule(params: {
+  sellableStockBase: number;
+  currentInCartBase?: number;
+  requestedBaseUnits: number;
+  packaging: ProductPackaging;
+  product: Pick<InventoryProduct, "id" | "description" | "unit" | "barcode" | "salePrice" | "packagings" | "allowPackageBreak">;
+  customerAllowPackageBreak?: boolean;
+}): PackageBreakValidationResult {
+  const {
+    sellableStockBase,
+    currentInCartBase = 0,
+    requestedBaseUnits,
+    packaging,
+    product,
+    customerAllowPackageBreak,
+  } = params;
+
+  const isBreakBlocked =
+    product.allowPackageBreak === false || customerAllowPackageBreak === false;
+
+  if (!isBreakBlocked) {
+    return { allowed: true };
+  }
+
+  const allPkgs = ensureProductPackagings(product);
+  const currentFactor = Math.max(1, packaging.factorToBase || 1);
+  const largerPkgs = allPkgs
+    .filter((pkg) => pkg.factorToBase > currentFactor)
+    .sort((a, b) => a.factorToBase - b.factorToBase);
+
+  if (largerPkgs.length === 0) {
+    return { allowed: true };
+  }
+
+  const refPkg = largerPkgs[0];
+  const remainingBase = Math.max(0, Math.floor(sellableStockBase - currentInCartBase));
+  const looseAvailableBase = remainingBase % refPkg.factorToBase;
+  const requiredRemainder = Math.max(0, Math.floor(requestedBaseUnits)) % refPkg.factorToBase;
+
+  if (requiredRemainder > looseAvailableBase) {
+    const unitLabel = product.unit || "UN";
+    return {
+      allowed: false,
+      looseAvailableBase,
+      referencePackaging: refPkg,
+      message: `Quebra de embalagem bloqueada para "${product.description}": há ${looseAvailableBase} ${unitLabel} avulsa(s) sem abrir ${refPkg.label} (${refPkg.unitCode} ×${refPkg.factorToBase}).`,
+    };
+  }
+
+  return { allowed: true };
+}
+
 export function calcPackagingPromoPrice(
   product: Pick<InventoryProduct, "salePrice">,
   pkg: Pick<ProductPackaging, "factorToBase" | "salePriceOverride">,

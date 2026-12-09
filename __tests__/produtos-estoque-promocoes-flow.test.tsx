@@ -1,15 +1,22 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MercadosPadariasPage from "@/app/modulos/mercados-padarias/page";
-import { PDV_NOTIFICATION_DURATION_MS } from "@/lib/market-pos";
+import InventoryScreen from "@/app/modulos/mercados-padarias/inventory-screen";
+import PdvScreen from "@/app/modulos/mercados-padarias/pdv-screen";
+import { PDV_NOTIFICATION_DURATION_MS, type PosProduct } from "@/lib/market-pos";
+import { type BookletCustomer } from "@/lib/market-booklet";
+import { type InventoryProduct, type ProductPackaging } from "@/lib/market-inventory";
 import {
   calcEffectiveUnitCost,
   calcNetProfitAndMargin,
+  calcPackagingMarginPct,
   calcSalePriceMarkupDivisor,
   calcWeightedAverageCost,
+  computePackagingStockBreakdown,
   computeStockAlerts,
   deductBatchesFEFO,
   encodeEan13Modules,
+  getAllPackagingBreakdowns,
   getBaseUnitCost,
   getBestPromotionForPackaging,
   getProductSellableStock,
@@ -17,6 +24,7 @@ import {
   INITIAL_ERP_PRODUCTS,
   INITIAL_ERP_PROMOTIONS,
   sortBatchesFEFO,
+  validatePackageBreakRule,
   type Promotion,
   type StockBatch,
 } from "@/lib/market-erp-flow";
@@ -782,5 +790,215 @@ describe("Categorias de Produtos no Cadastro e Estoque", () => {
     fireEvent.change(stockCategoryFilter, { target: { value: "Rotisseria / Pratos Prontos" } });
     expect(screen.getByText("Produtos por Categorias (1)")).toBeInTheDocument();
     expect(screen.getByText("Frango Assado Temperado")).toBeInTheDocument();
+  });
+});
+
+describe("Arquitetura Universal de Embalagens, Conversão de Saldo e Quebra", () => {
+  const sabonetePackagings: ProductPackaging[] = [
+    {
+      id: "pkg-un",
+      label: "Unidade",
+      unitCode: "UN",
+      barcode: "7891111000011",
+      factorToBase: 1,
+      isBase: true,
+    },
+    {
+      id: "pkg-pct",
+      label: "Pacote c/ 3",
+      unitCode: "PCT",
+      barcode: "7891111000035",
+      factorToBase: 3,
+      salePriceOverride: 10.5,
+      marginPct: 40,
+      isBase: false,
+    },
+    {
+      id: "pkg-dp",
+      label: "Display c/ 12",
+      unitCode: "DP",
+      barcode: "7891111000127",
+      factorToBase: 12,
+      salePriceOverride: 39.6,
+      marginPct: 35,
+      isBase: false,
+    },
+    {
+      id: "pkg-cx",
+      label: "Caixa c/ 72",
+      unitCode: "CX",
+      barcode: "7891111000721",
+      factorToBase: 72,
+      salePriceOverride: 216,
+      marginPct: 28,
+      isBase: false,
+    },
+  ];
+
+  const saboneteProduct: InventoryProduct = {
+    id: "prod-sabonete",
+    sku: "SAB-001",
+    barcode: "7891111000011",
+    description: "Sabonete Neutro 90g",
+    category: "Higiene & Perfumaria",
+    unit: "UN",
+    unitCost: 2,
+    suggestedMargin: 40,
+    salePrice: 3.8,
+    currentStock: 160,
+    minStock: 24,
+    expirationDate: "2028-12-31",
+    supplierName: "Fornecedor Teste",
+    active: true,
+    allowPackageBreak: true,
+    packagings: sabonetePackagings,
+  };
+
+  it("converte saldo base 160 UN para PCT, DP e CX preservando o resto avulso", () => {
+    const breakdowns = getAllPackagingBreakdowns(160, saboneteProduct);
+    expect(breakdowns.map((b) => b.formatted)).toEqual([
+      "160 UN",
+      "53 PCT + 1 UN",
+      "13 DP + 4 UN",
+      "2 CX + 16 UN",
+    ]);
+    expect(calcPackagingMarginPct(2, sabonetePackagings[1], 10.5)).toBe(42.9);
+  });
+
+  it("aplica baixa sequencial unificada por fator de embalagem (144 -> 132 -> 120 -> 48 -> 42 UN)", () => {
+    let batches: StockBatch[] = [
+      {
+        id: "batch-sab-1",
+        productId: "prod-sabonete",
+        batchCode: "LOT-SAB-1",
+        quantityBase: 144,
+        unitCost: 2,
+        expiryDate: "2028-12-31",
+        supplier: "Fornecedor Teste",
+        receivedAt: "2026-01-01",
+      },
+    ];
+
+    // 1. 12 UN avulsas (12 * 1 = 12) -> 132 UN
+    batches = deductBatchesFEFO(batches, "prod-sabonete", 12 * 1, { excludeExpired: false }).batches;
+    expect(batches[0].quantityBase).toBe(132);
+    expect(computePackagingStockBreakdown(132, sabonetePackagings[3], "UN").formatted).toBe("1 CX + 60 UN");
+    expect(computePackagingStockBreakdown(132, sabonetePackagings[2], "UN").formatted).toBe("11 DP");
+
+    // 2. 1 DP (1 * 12 = 12) -> 120 UN
+    batches = deductBatchesFEFO(batches, "prod-sabonete", 1 * 12, { excludeExpired: false }).batches;
+    expect(batches[0].quantityBase).toBe(120);
+
+    // 3. 1 CX (1 * 72 = 72) -> 48 UN
+    batches = deductBatchesFEFO(batches, "prod-sabonete", 1 * 72, { excludeExpired: false }).batches;
+    expect(batches[0].quantityBase).toBe(48);
+
+    // 4. 2 PCT (2 * 3 = 6) -> 42 UN
+    batches = deductBatchesFEFO(batches, "prod-sabonete", 2 * 3, { excludeExpired: false }).batches;
+    expect(batches[0].quantityBase).toBe(42);
+  });
+
+  it("bloqueia ou permite quebra de embalagem conforme regra do produto e do cliente", () => {
+    const strictProduct: InventoryProduct = {
+      ...saboneteProduct,
+      allowPackageBreak: false,
+      currentStock: 72,
+    };
+
+    const blocked = validatePackageBreakRule({
+      sellableStockBase: 72,
+      requestedBaseUnits: 12,
+      packaging: sabonetePackagings[2],
+      product: strictProduct,
+    });
+    expect(blocked.allowed).toBe(false);
+
+    const allowedWithRemainder = validatePackageBreakRule({
+      sellableStockBase: 84,
+      requestedBaseUnits: 12,
+      packaging: sabonetePackagings[2],
+      product: strictProduct,
+    });
+    expect(allowedWithRemainder.allowed).toBe(true);
+
+    const customerBlocked = validatePackageBreakRule({
+      sellableStockBase: 72,
+      requestedBaseUnits: 3,
+      packaging: sabonetePackagings[1],
+      product: saboneteProduct,
+      customerAllowPackageBreak: false,
+    });
+    expect(customerBlocked.allowed).toBe(false);
+  });
+
+  it("exibe visão por embalagem no Estoque e destaque de perfil + bloqueio de quebra no PDV", () => {
+    render(<InventoryScreen initialProducts={[saboneteProduct]} />);
+    expect(screen.getByText("13 DP + 4 UN")).toBeInTheDocument();
+    expect(screen.getByText("2 CX + 16 UN")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Visão de embalagem no estoque"), {
+      target: { value: "DP" },
+    });
+    expect(screen.getByText("13 DP + 4 UN (160 UN)")).toBeInTheDocument();
+
+    const posSabonete: PosProduct = {
+      id: "prod-sabonete",
+      name: "Sabonete Neutro 90g",
+      barcode: "7891111000011",
+      unitPrice: 3.8,
+      regularUnitPrice: 3.8,
+      unitCost: 2,
+      category: "Higiene & Perfumaria",
+      unit: "UN",
+      stockQuantity: 160,
+      sellableStockQuantity: 160,
+      active: true,
+      allowPackageBreak: false,
+      packagings: sabonetePackagings,
+    };
+    const posCaixaFechada: PosProduct = {
+      ...posSabonete,
+      id: "prod-sabonete-fechado",
+      name: "Sabonete Caixa Fechada",
+      barcode: "7899999000011",
+      stockQuantity: 72,
+      sellableStockQuantity: 72,
+    };
+    const atacadoCustomer: BookletCustomer = {
+      id: "cust-atacado-1",
+      code: "#901",
+      name: "Mercado Atacadista",
+      phone: "11999990000",
+      cpf: "11122233344",
+      rg: "",
+      creditLimit: 5000,
+      balance: 0,
+      dueDay: "Todo dia 10",
+      notes: "",
+      preferredPackagingUnit: "DP",
+      allowPackageBreak: false,
+      createdAt: "2026-01-01",
+      entries: [],
+    };
+
+    render(
+      <PdvScreen
+        initialCatalog={[posSabonete, posCaixaFechada]}
+        bookletCustomers={[atacadoCustomer]}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Perfil de cliente no PDV"), {
+      target: { value: "cust-atacado-1" },
+    });
+
+    expect(screen.getByTestId("pdv-customer-pkg-prod-sabonete")).toHaveTextContent(
+      "13 DP + 4 UN (160 UN)",
+    );
+
+    // Tentar vender 1 UN avulsa de um produto com 72 UN fechadas e allowPackageBreak=false
+    const caixaCard = screen.getByText("Sabonete Caixa Fechada").closest("div.group") as HTMLElement;
+    fireEvent.click(within(caixaCard).getByRole("button", { name: /^UN$/i }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/quebra de embalagem bloqueada/i);
   });
 });

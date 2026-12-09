@@ -70,6 +70,7 @@ export function ProductFormModal({
   const [minStock, setMinStock] = useState("10");
   const [barcode, setBarcode] = useState("");
   const [active, setActive] = useState(true);
+  const [allowPackageBreak, setAllowPackageBreak] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -86,6 +87,7 @@ export function ProductFormModal({
       setMinStock(String(editingProduct.minStock ?? 0));
       setBarcode(editingProduct.barcode || "");
       setActive(editingProduct.active !== false);
+      setAllowPackageBreak(editingProduct.allowPackageBreak !== false);
     } else {
       setName("");
       setSku(String(nextSkuNumber));
@@ -94,6 +96,7 @@ export function ProductFormModal({
       setMinStock("10");
       setBarcode(initialBarcode || generateEan13());
       setActive(true);
+      setAllowPackageBreak(true);
     }
   }, [editingProduct, initialBarcode, isOpen, nextSkuNumber]);
 
@@ -141,6 +144,7 @@ export function ProductFormModal({
           minStock: parsedMinStock,
           barcode: cleanBarcode,
           active,
+          allowPackageBreak,
           packagings: existingPkgs,
         },
         true,
@@ -174,6 +178,7 @@ export function ProductFormModal({
           expirationDate: "",
           supplierName: "A definir na entrada",
           active,
+          allowPackageBreak,
           packagings: [basePkg],
         },
         false,
@@ -357,6 +362,33 @@ export function ProductFormModal({
             </button>
           </div>
 
+          <div className="flex items-center justify-between rounded-[8px] border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div>
+              <p className="text-[12px] font-semibold text-slate-800">
+                Permitir Quebra de Embalagem
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Permite abrir fardo/caixa fechada no estoque ao vender unidade avulsa no PDV.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={allowPackageBreak}
+              aria-label="Permitir Quebra de Embalagem"
+              onClick={() => setAllowPackageBreak((prev) => !prev)}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                allowPackageBreak ? "bg-[#203f9f]" : "bg-slate-300"
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                  allowPackageBreak ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+
           {editingProduct && (
             <div className="rounded-[8px] border border-slate-200 p-3">
               <div className="flex items-center justify-between">
@@ -432,12 +464,14 @@ export function ProductFormModal({
 const PACKAGING_PRESETS: { label: string; unitCode: string; factorToBase: number }[] = [
   { label: "Unidade", unitCode: "UN", factorToBase: 1 },
   { label: "Peça", unitCode: "PÇ", factorToBase: 1 },
+  { label: "Pacote c/ 3", unitCode: "PCT", factorToBase: 3 },
   { label: "Pacote c/ 6", unitCode: "PCT", factorToBase: 6 },
   { label: "Fardo c/ 6", unitCode: "FD", factorToBase: 6 },
-  { label: "Fardo c/ 12", unitCode: "FD", factorToBase: 12 },
-  { label: "Kit c/ 2", unitCode: "KIT", factorToBase: 2 },
+  { label: "Display c/ 12", unitCode: "DP", factorToBase: 12 },
   { label: "Caixa c/ 12", unitCode: "CX", factorToBase: 12 },
   { label: "Caixa c/ 24", unitCode: "CX", factorToBase: 24 },
+  { label: "Caixa c/ 72", unitCode: "CX", factorToBase: 72 },
+  { label: "Kit c/ 2", unitCode: "KIT", factorToBase: 2 },
 ];
 
 export interface PackagingModalProps {
@@ -467,6 +501,7 @@ export function PackagingModal({
   const [factor, setFactor] = useState("12");
   const [barcode, setBarcode] = useState("");
   const [salePriceOverride, setSalePriceOverride] = useState("");
+  const [marginPctInput, setMarginPctInput] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -479,6 +514,7 @@ export function PackagingModal({
     setFactor("12");
     setBarcode(initialBarcode || generateEan13());
     setSalePriceOverride("");
+    setMarginPctInput("");
   }, [initialBarcode, initialProductId, isOpen, products]);
 
   const filteredProducts = useMemo(() => {
@@ -506,7 +542,47 @@ export function PackagingModal({
     setUnitCode(preset.unitCode);
     setFactor(String(preset.factorToBase));
     if (selectedProduct && selectedProduct.salePrice > 0) {
-      setSalePriceOverride((selectedProduct.salePrice * preset.factorToBase).toFixed(2));
+      const nextPrice = Number((selectedProduct.salePrice * preset.factorToBase).toFixed(2));
+      setSalePriceOverride(nextPrice.toFixed(2));
+      if (selectedProduct.unitCost > 0) {
+        const pkgCost = selectedProduct.unitCost * preset.factorToBase;
+        const margin = (((nextPrice - pkgCost) / nextPrice) * 100).toFixed(1);
+        setMarginPctInput(margin);
+      }
+    }
+  };
+
+  const handleSalePriceOverrideChange = (rawPrice: string) => {
+    setSalePriceOverride(rawPrice);
+    const parsedPrice = Number(rawPrice.replace(",", "."));
+    const parsedFactor = Math.max(1, Number(factor) || 1);
+    if (
+      selectedProduct &&
+      selectedProduct.unitCost > 0 &&
+      Number.isFinite(parsedPrice) &&
+      parsedPrice > 0
+    ) {
+      const pkgCost = selectedProduct.unitCost * parsedFactor;
+      const computedMargin = ((parsedPrice - pkgCost) / parsedPrice) * 100;
+      setMarginPctInput(computedMargin.toFixed(1));
+    }
+  };
+
+  const handleMarginPctChange = (rawMargin: string) => {
+    setMarginPctInput(rawMargin);
+    const parsedMargin = Number(rawMargin.replace(",", "."));
+    const parsedFactor = Math.max(1, Number(factor) || 1);
+    if (
+      selectedProduct &&
+      selectedProduct.unitCost > 0 &&
+      Number.isFinite(parsedMargin) &&
+      parsedMargin < 99.9
+    ) {
+      const pkgCost = selectedProduct.unitCost * parsedFactor;
+      const denom = 1 - parsedMargin / 100;
+      if (denom > 0.001) {
+        setSalePriceOverride((pkgCost / denom).toFixed(2));
+      }
     }
   };
 
@@ -541,6 +617,7 @@ export function PackagingModal({
     }
 
     const parsedOverride = Number(salePriceOverride.replace(",", "."));
+    const parsedMargin = Number(marginPctInput.replace(",", "."));
     const newPackaging: ProductPackaging = {
       id: `pkg-${Date.now()}`,
       label: cleanLabel,
@@ -551,12 +628,17 @@ export function PackagingModal({
         Number.isFinite(parsedOverride) && parsedOverride > 0
           ? Number(parsedOverride.toFixed(2))
           : undefined,
+      marginPct:
+        Number.isFinite(parsedMargin) && parsedMargin !== 0
+          ? Number(parsedMargin.toFixed(1))
+          : undefined,
       isBase: false,
     };
 
     onAddPackaging(selectedProduct.id, newPackaging);
     setBarcode(generateEan13());
     setSalePriceOverride("");
+    setMarginPctInput("");
   };
 
   return (
@@ -741,7 +823,7 @@ export function PackagingModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <div className="sm:col-span-2">
                 <label htmlFor="pkg-barcode" className="block text-[11px] font-semibold text-slate-700">
                   Código de Barras *
@@ -766,14 +848,28 @@ export function PackagingModal({
               </div>
 
               <div>
+                <label htmlFor="pkg-margin" className="block text-[11px] font-semibold text-slate-700">
+                  Margem (%)
+                </label>
+                <input
+                  id="pkg-margin"
+                  type="text"
+                  value={marginPctInput}
+                  onChange={(e) => handleMarginPctChange(e.target.value)}
+                  placeholder="Ex.: 30.0"
+                  className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 px-3 text-[12px] text-slate-800 focus:border-[#203f9f] focus:outline-none"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="pkg-price" className="block text-[11px] font-semibold text-slate-700">
-                  Preço Embalagem (opcional)
+                  Preço Embalagem (R$)
                 </label>
                 <input
                   id="pkg-price"
                   type="text"
                   value={salePriceOverride}
-                  onChange={(e) => setSalePriceOverride(e.target.value)}
+                  onChange={(e) => handleSalePriceOverrideChange(e.target.value)}
                   placeholder="Auto (× fator)"
                   className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 px-3 text-[12px] text-slate-800 focus:border-[#203f9f] focus:outline-none"
                 />
