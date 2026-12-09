@@ -65,7 +65,7 @@ export function ProductFormModal({
   const titleId = useId();
   const [name, setName] = useState("");
   const [sku, setSku] = useState("");
-  const [category, setCategory] = useState(INVENTORY_CATEGORIES[1] || "Bebidas");
+  const [category, setCategory] = useState(INVENTORY_CATEGORIES[0] || "Mercearia");
   const [baseUnit, setBaseUnit] = useState<BaseUnit>("UN");
   const [minStock, setMinStock] = useState("10");
   const [barcode, setBarcode] = useState("");
@@ -78,7 +78,8 @@ export function ProductFormModal({
     if (editingProduct) {
       setName(editingProduct.description);
       setSku(editingProduct.code ?? "");
-      setCategory(editingProduct.category || INVENTORY_CATEGORIES[0]);
+      const rawCat = editingProduct.category || INVENTORY_CATEGORIES[0];
+      setCategory(rawCat === "Hortifruti" ? "Hortifrúti" : rawCat);
       const matchedUnit = INVENTORY_UNITS.find((u) => u.value === editingProduct.unit)?.value;
       const normalizedUnit: BaseUnit = matchedUnit ?? "UN";
       setBaseUnit(normalizedUnit);
@@ -88,7 +89,7 @@ export function ProductFormModal({
     } else {
       setName("");
       setSku(String(nextSkuNumber));
-      setCategory(INVENTORY_CATEGORIES[1] || "Bebidas");
+      setCategory(INVENTORY_CATEGORIES[0] || "Mercearia");
       setBaseUnit("UN");
       setMinStock("10");
       setBarcode(initialBarcode || generateEan13());
@@ -261,6 +262,9 @@ export function ProductFormModal({
                 onChange={(e) => setCategory(e.target.value)}
                 className="mt-1 h-[36px] w-full rounded-[8px] border border-slate-300 bg-white px-2.5 text-[12px] text-slate-800 focus:border-[#203f9f] focus:outline-none"
               >
+                {category && !INVENTORY_CATEGORIES.includes(category) && (
+                  <option value={category}>{category}</option>
+                )}
                 {INVENTORY_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}

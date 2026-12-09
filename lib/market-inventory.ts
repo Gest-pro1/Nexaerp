@@ -87,9 +87,19 @@ export const INVENTORY_CATEGORIES: string[] = [
   "Laticínios & Frios",
   "Limpeza",
   "Padaria & Doces",
-  "Hortifruti",
+  "Hortifrúti",
   "Carnes & Açougue",
   "Higiene & Perfumaria",
+  "Congelados",
+  "Peixaria",
+  "Rotisseria / Pratos Prontos",
+  "Saudáveis & Naturais",
+  "Infantil & Bebês",
+  "Utilidades Domésticas (Bazar)",
+  "Pet Shop",
+  "Papelaria",
+  "Automotivo & Ferramentas",
+  "Outros / Diversos",
 ];
 
 export const INVENTORY_UNITS: { value: InventoryUnit; label: string }[] = [

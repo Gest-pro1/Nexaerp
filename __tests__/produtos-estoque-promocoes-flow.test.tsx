@@ -693,3 +693,64 @@ describe("PDV — Foco contínuo no leitor de código de barras", () => {
     expect(screen.getByRole("navigation", { name: "Menu de Operação" })).toBeInTheDocument();
   });
 });
+
+describe("Categorias de Produtos no Cadastro e Estoque", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("exibe todas as 18 categorias solicitadas na ordem exata ao cadastrar novo produto", () => {
+    const expectedCategories = [
+      "Mercearia",
+      "Bebidas",
+      "Laticínios & Frios",
+      "Limpeza",
+      "Padaria & Doces",
+      "Hortifrúti",
+      "Carnes & Açougue",
+      "Higiene & Perfumaria",
+      "Congelados",
+      "Peixaria",
+      "Rotisseria / Pratos Prontos",
+      "Saudáveis & Naturais",
+      "Infantil & Bebês",
+      "Utilidades Domésticas (Bazar)",
+      "Pet Shop",
+      "Papelaria",
+      "Automotivo & Ferramentas",
+      "Outros / Diversos",
+    ];
+
+    render(<MercadosPadariasPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
+    fireEvent.click(screen.getByRole("button", { name: /Novo Produto/i }));
+
+    const prodDialog = screen.getByRole("dialog", { name: "Novo Produto" });
+    const categorySelect = within(prodDialog).getByLabelText("Categoria") as HTMLSelectElement;
+    const optionValues = Array.from(categorySelect.options).map((opt) => opt.value);
+
+    expect(optionValues).toEqual(expectedCategories);
+
+    fireEvent.change(within(prodDialog).getByLabelText(/Nome do Produto \*/i), {
+      target: { value: "Frango Assado Temperado" },
+    });
+    fireEvent.change(within(prodDialog).getByLabelText(/Código \/ SKU \*/i), {
+      target: { value: "4001" },
+    });
+    fireEvent.change(categorySelect, { target: { value: "Rotisseria / Pratos Prontos" } });
+    fireEvent.change(within(prodDialog).getByLabelText(/Código de Barras da Unidade Base/i), {
+      target: { value: "7894001000111" },
+    });
+    fireEvent.click(within(prodDialog).getByRole("button", { name: "Cadastrar Produto" }));
+
+    expect(screen.getByText("Frango Assado Temperado")).toBeInTheDocument();
+    expect(screen.getAllByText("Rotisseria / Pratos Prontos").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Estoque/i }));
+    const stockCategoryFilter = screen.getByLabelText("Filtrar categoria no estoque");
+    fireEvent.change(stockCategoryFilter, { target: { value: "Rotisseria / Pratos Prontos" } });
+    expect(screen.getByText("Produtos por Categorias (1)")).toBeInTheDocument();
+    expect(screen.getByText("Frango Assado Temperado")).toBeInTheDocument();
+  });
+});
