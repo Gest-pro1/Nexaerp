@@ -85,7 +85,8 @@ export interface InventoryScreenProps {
   onSaveSupplier?: (supplier: InventorySupplier, isEdit: boolean) => void;
 }
 
-const MOVEMENTS_PER_PAGE = 8;
+const PRODUCTS_PER_PAGE = 6;
+const MOVEMENTS_PER_PAGE = 6;
 
 export default function InventoryScreen({
   initialProducts = EMPTY_INVENTORY_PRODUCTS,
@@ -142,6 +143,7 @@ export default function InventoryScreen({
   const [selectedUnit, setSelectedUnit] = useState("ALL");
   const [packagingViewUnit, setPackagingViewUnit] = useState("BASE");
   const [expandedProductIds, setExpandedProductIds] = useState<string[]>([]);
+  const [prodPage, setProdPage] = useState(1);
   const [movPage, setMovPage] = useState(1);
 
   const [isBarcodeModalOpen, setIsBarcodeModalOpen] = useState(initialOpenBarcodeEntry);
@@ -188,6 +190,13 @@ export default function InventoryScreen({
     });
   }, [batches, products, searchQuery, selectedCategory, selectedUnit]);
 
+  const totalProdPages = Math.max(1, Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE));
+  const safeProdPage = Math.min(prodPage, totalProdPages);
+  const paginatedProducts = filteredProducts.slice(
+    (safeProdPage - 1) * PRODUCTS_PER_PAGE,
+    safeProdPage * PRODUCTS_PER_PAGE,
+  );
+
   const filteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return movements.filter((m) => {
@@ -213,6 +222,38 @@ export default function InventoryScreen({
       curr.includes(productId) ? curr.filter((id) => id !== productId) : [...curr, productId],
     );
   };
+
+  const renderPaginationFooter = (
+    currentPage: number,
+    totalPagesCount: number,
+    visibleCount: number,
+    totalCount: number,
+    onChangePage: (nextPage: number) => void,
+  ) => (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-3 text-[11px] text-slate-500">
+      <span>
+        Página {currentPage} de {totalPagesCount} • Exibindo {visibleCount} de {totalCount}
+      </span>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={currentPage <= 1}
+          onClick={() => onChangePage(Math.max(1, currentPage - 1))}
+          className="h-7 rounded border border-slate-200 px-3 font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Anterior
+        </button>
+        <button
+          type="button"
+          disabled={currentPage >= totalPagesCount}
+          onClick={() => onChangePage(Math.min(totalPagesCount, currentPage + 1))}
+          className="h-7 rounded bg-[#203f9f] px-3 font-semibold text-white transition-colors hover:bg-[#153488] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+        >
+          Próximo
+        </button>
+      </div>
+    </div>
+  );
 
   const handleLocalBarcodeConfirm = (items: BarcodeEntryConfirmItem[]) => {
     if (onConfirmBarcodeEntries) {
@@ -475,19 +516,27 @@ export default function InventoryScreen({
       {/* Aba Produtos (Lotes FEFO) */}
       {activeTab === "produtos" ? (
         <section className="overflow-hidden rounded-[10px] border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
             <h2 className="text-[14px] font-bold text-slate-800">
               Produtos por Categorias ({filteredProducts.length})
             </h2>
-            <span className="text-[11px] text-slate-400">
-              Expanda a linha para visualizar lotes e validades (FEFO)
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-slate-400">
+                Expanda a linha para visualizar lotes e validades (FEFO)
+              </span>
+              <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                Máx. {PRODUCTS_PER_PAGE} linhas por página
+              </span>
+            </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div
+            data-testid="inventory-products-scroll"
+            className="max-h-[380px] overflow-x-auto overflow-y-auto"
+          >
             <table className="w-full min-w-[880px] border-collapse text-left">
-              <thead>
-                <tr className="border-b border-slate-100 bg-[#f8fafc] text-[11px] font-semibold text-slate-600">
+              <thead className="sticky top-0 z-10 bg-[#f8fafc]">
+                <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-600">
                   <th className="w-10 px-3 py-2.5" aria-label="Expandir" />
                   <th className="px-3 py-2.5">Produto / Código</th>
                   <th className="px-3 py-2.5">Categoria</th>
@@ -498,14 +547,14 @@ export default function InventoryScreen({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[12px]">
-                {filteredProducts.length === 0 ? (
+                {paginatedProducts.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-5 py-10 text-center text-[12px] text-slate-400">
                       Nenhum produto cadastrado no estoque.
                     </td>
                   </tr>
                 ) : (
-                  filteredProducts.map((product) => {
+                  paginatedProducts.map((product) => {
                     const isExpanded = expandedProductIds.includes(product.id);
                     const prodBatches = sortBatchesFEFO(
                       batches.filter((b) => b.productId === product.id && b.quantityBase > 0),
@@ -775,20 +824,34 @@ export default function InventoryScreen({
               </tbody>
             </table>
           </div>
+
+          {renderPaginationFooter(
+            safeProdPage,
+            totalProdPages,
+            paginatedProducts.length,
+            filteredProducts.length,
+            setProdPage,
+          )}
         </section>
       ) : (
-        /* Aba Movimentações */
+        /* Aba Movimentações (6 linhas por página com barra de rolagem vertical e paginação) */
         <section className="overflow-hidden rounded-[10px] border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-          <div className="border-b border-slate-100 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
             <h2 className="text-[14px] font-bold text-slate-800">
               Movimentações de Estoque ({filteredMovements.length})
             </h2>
+            <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+              Máx. {MOVEMENTS_PER_PAGE} linhas por página
+            </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div
+            data-testid="inventory-movements-scroll"
+            className="max-h-[340px] overflow-x-auto overflow-y-auto"
+          >
             <table className="w-full min-w-[860px] border-collapse text-left">
-              <thead>
-                <tr className="border-b border-slate-100 bg-[#f8fafc] text-[11px] font-semibold text-slate-600">
+              <thead className="sticky top-0 z-10 bg-[#f8fafc]">
+                <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-600">
                   <th className="px-4 py-2.5">Data</th>
                   <th className="px-3 py-2.5">Produto</th>
                   <th className="px-3 py-2.5">Tipo</th>
@@ -863,29 +926,13 @@ export default function InventoryScreen({
             </table>
           </div>
 
-          <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-[11px] text-slate-500">
-            <span>
-              Página {safeMovPage} de {totalMovPages}
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={safeMovPage <= 1}
-                onClick={() => setMovPage((p) => Math.max(1, p - 1))}
-                className="h-7 rounded border border-slate-200 px-3 font-semibold text-slate-600 disabled:opacity-40"
-              >
-                Anterior
-              </button>
-              <button
-                type="button"
-                disabled={safeMovPage >= totalMovPages}
-                onClick={() => setMovPage((p) => Math.min(totalMovPages, p + 1))}
-                className="h-7 rounded border border-slate-200 px-3 font-semibold text-slate-600 disabled:opacity-40"
-              >
-                Próximo
-              </button>
-            </div>
-          </div>
+          {renderPaginationFooter(
+            safeMovPage,
+            totalMovPages,
+            paginatedMovements.length,
+            filteredMovements.length,
+            setMovPage,
+          )}
         </section>
       )}
 

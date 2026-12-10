@@ -8,6 +8,7 @@ import {
   generateEan13,
   getExpirationStatus,
 } from "@/lib/market-inventory";
+import { type ErpStockMovement } from "@/lib/market-erp-flow";
 
 vi.mock("next/image", () => ({
   default: (props: Record<string, unknown>) => <img {...props} alt={String(props.alt ?? "")} />,
@@ -150,5 +151,110 @@ describe("InventoryScreen & market-inventory helpers", () => {
       expiringSoonCount: 1,
       expiredCount: 1,
     });
+  });
+
+  it("limita Movimentações de Estoque em 6 linhas por página com barra de rolagem vertical e botão Próximo (sem Outras Movimentações)", () => {
+    const sampleMovements: ErpStockMovement[] = Array.from({ length: 10 }, (_, idx) => {
+      const n = idx + 1;
+      const isExit = n % 3 === 0;
+      return {
+        id: `mov-${n}`,
+        productId: `prod-${n}`,
+        productName: `Produto Movimentado ${String(n).padStart(2, "0")}`,
+        type: isExit ? "SAIDA" : "ENTRADA",
+        packagingLabel: "Unidade",
+        unitCode: "UN",
+        factorToBase: 1,
+        rawQuantity: n * 2,
+        baseQuantityDelta: isExit ? -(n * 2) : n * 2,
+        baseUnit: "UN",
+        unitCost: 5 + idx,
+        totalCost: (5 + idx) * n * 2,
+        supplier: "Fornecedor Padrão",
+        batchCode: `L-${n}`,
+        reason: isExit ? `Venda PDV #0${n}` : `Entrada por bip #0${n}`,
+        operator: "Carlos Mendes",
+        createdAt: `2026-12-09T10:${String(n).padStart(2, "0")}:00`,
+      };
+    });
+
+    render(<InventoryScreen activeTab="movimentacoes" movements={sampleMovements} />);
+
+    // Garante que o painel lateral "Outras Movimentações" foi removido
+    expect(screen.queryByText("Outras Movimentações")).not.toBeInTheDocument();
+
+    // Contêiner possui rolagem vertical
+    const scrollContainer = screen.getByTestId("inventory-movements-scroll");
+    expect(scrollContainer).toHaveClass("overflow-y-auto");
+
+    // Página 1 exibe estritamente 6 linhas na tabela principal
+    const table = screen.getByRole("table");
+    const tbody = table.querySelector("tbody")!;
+    expect(within(tbody).getAllByRole("row")).toHaveLength(6);
+    expect(within(tbody).getByText("Produto Movimentado 01")).toBeInTheDocument();
+    expect(within(tbody).getByText("Produto Movimentado 06")).toBeInTheDocument();
+    expect(within(tbody).queryByText("Produto Movimentado 07")).not.toBeInTheDocument();
+    expect(screen.getByText(/Página 1 de 2/i)).toBeInTheDocument();
+
+    // Clicar no botão Próximo vai para a Página 2 com as 4 linhas restantes
+    fireEvent.click(screen.getByRole("button", { name: "Próximo" }));
+    expect(within(tbody).getAllByRole("row")).toHaveLength(4);
+    expect(within(tbody).getByText("Produto Movimentado 07")).toBeInTheDocument();
+    expect(within(tbody).getByText("Produto Movimentado 10")).toBeInTheDocument();
+    expect(within(tbody).queryByText("Produto Movimentado 01")).not.toBeInTheDocument();
+    expect(screen.getByText(/Página 2 de 2/i)).toBeInTheDocument();
+
+    // Clicar em Anterior volta para a Página 1
+    fireEvent.click(screen.getByRole("button", { name: "Anterior" }));
+    expect(screen.getByText(/Página 1 de 2/i)).toBeInTheDocument();
+    expect(within(tbody).getAllByRole("row")).toHaveLength(6);
+    expect(within(tbody).getByText("Produto Movimentado 01")).toBeInTheDocument();
+  });
+
+  it("limita Produtos no Estoque em 6 linhas por página com barra de rolagem vertical e botão Próximo", () => {
+    const sampleProducts = Array.from({ length: 10 }, (_, idx) => {
+      const n = idx + 1;
+      return {
+        id: `prod-pag-${n}`,
+        code: `${1000 + n}`,
+        barcode: `7891000100${String(n).padStart(3, "0")}`,
+        description: `Produto Estoque ${String(n).padStart(2, "0")}`,
+        category: "Mercearia",
+        unit: "UN" as const,
+        unitCost: 4 + idx,
+        suggestedMargin: 30,
+        salePrice: 6 + idx,
+        currentStock: 10 + n,
+        minStock: 5,
+        expirationDate: "20/12/2027",
+        supplierName: "Fornecedor Teste",
+        active: true,
+      };
+    });
+
+    render(<InventoryScreen initialProducts={sampleProducts} />);
+
+    const scrollContainer = screen.getByTestId("inventory-products-scroll");
+    expect(scrollContainer).toHaveClass("overflow-y-auto");
+
+    const table = screen.getByRole("table");
+    const tbody = table.querySelector("tbody")!;
+    expect(within(tbody).getAllByRole("row")).toHaveLength(6);
+    expect(within(tbody).getByText("Produto Estoque 01")).toBeInTheDocument();
+    expect(within(tbody).getByText("Produto Estoque 06")).toBeInTheDocument();
+    expect(within(tbody).queryByText("Produto Estoque 07")).not.toBeInTheDocument();
+    expect(screen.getByText(/Página 1 de 2/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Próximo" }));
+    expect(within(tbody).getAllByRole("row")).toHaveLength(4);
+    expect(within(tbody).getByText("Produto Estoque 07")).toBeInTheDocument();
+    expect(within(tbody).getByText("Produto Estoque 10")).toBeInTheDocument();
+    expect(within(tbody).queryByText("Produto Estoque 01")).not.toBeInTheDocument();
+    expect(screen.getByText(/Página 2 de 2/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Anterior" }));
+    expect(screen.getByText(/Página 1 de 2/i)).toBeInTheDocument();
+    expect(within(tbody).getAllByRole("row")).toHaveLength(6);
+    expect(within(tbody).getByText("Produto Estoque 01")).toBeInTheDocument();
   });
 });
