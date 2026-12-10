@@ -155,6 +155,7 @@ describe("Módulo Mercados e Padarias - Novas Telas e Funcionalidades", () => {
 
     render(
       <PdvScreen
+        isCashierOpen
         initialCatalog={[
           {
             id: "p-1",

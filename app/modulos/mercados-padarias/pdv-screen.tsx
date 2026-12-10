@@ -120,7 +120,7 @@ export interface PdvScreenProps {
 export default function PdvScreen({
   operatorName = "João",
   terminalName = "Caixa 01",
-  isCashierOpen = true,
+  isCashierOpen = false,
   cashierInitialFund = 0,
   cashierOpenedAtTime = "",
   initialCatalog = [],

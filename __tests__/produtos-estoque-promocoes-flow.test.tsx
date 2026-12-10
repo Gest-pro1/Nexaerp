@@ -997,6 +997,7 @@ describe("Arquitetura Universal de Embalagens, Conversão de Saldo e Quebra", ()
 
     render(
       <PdvScreen
+        isCashierOpen
         initialCatalog={[posSabonete, posCaixaFechada]}
         bookletCustomers={[atacadoCustomer]}
       />,
@@ -1072,11 +1073,10 @@ describe("PDV — Bloqueio quando o Caixa está Fechado", () => {
     expect(screen.getByText("1 Item")).toBeInTheDocument();
   });
 
-  it("impede venda e finalização no PdvScreen isolado quando isCashierOpen=false", () => {
+  it("impede venda e finalização no PdvScreen isolado quando o caixa vem fechado por padrão", () => {
     const onFinishSale = vi.fn();
     render(
       <PdvScreen
-        isCashierOpen={false}
         onFinishSale={onFinishSale}
         initialCatalog={[
           {
