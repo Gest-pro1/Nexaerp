@@ -152,6 +152,7 @@ export interface MercadosPadariasPageProps {
   initialPromotions?: Promotion[];
   initialSuppliers?: InventorySupplier[];
   initialCustomers?: BookletCustomer[];
+  initialIsCashierOpen?: boolean;
 }
 
 export default function MercadosPadariasPage({
@@ -162,6 +163,7 @@ export default function MercadosPadariasPage({
   initialPromotions = [],
   initialSuppliers = [],
   initialCustomers = [],
+  initialIsCashierOpen = false,
 }: MercadosPadariasPageProps) {
   const [selectedPeriod, setSelectedPeriod] =
     useState<DashboardPeriod>("all");
@@ -242,7 +244,7 @@ export default function MercadosPadariasPage({
     useState<InventorySupplier[]>(initialSuppliers);
   const [customers, setCustomers] =
     useState<BookletCustomer[]>(initialCustomers);
-  const [isCashierOpen, setIsCashierOpen] = useState(false);
+  const [isCashierOpen, setIsCashierOpen] = useState(initialIsCashierOpen);
   const [cashierInitialFund, setCashierInitialFund] = useState(0);
   const [cashierOpenedAtTime, setCashierOpenedAtTime] = useState("");
   const [cashierMovements, setCashierMovements] = useState<CashierMovement[]>([]);
@@ -962,6 +964,7 @@ export default function MercadosPadariasPage({
     isNonFiscal: boolean;
     completedSale: PosCompletedSale;
   }) => {
+    if (!isCashierOpen) return;
     let nextBatches = [...batches];
     const saleMovements: ErpStockMovement[] = [];
     const nowIso = new Date().toISOString();

@@ -183,6 +183,8 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
 
     fireEvent.click(screen.getByRole("button", { name: "PDV" }));
     expect(screen.getByText("Caixa Fechado")).toBeInTheDocument();
+    expect(screen.getByText("PDV bloqueado — Caixa Fechado")).toBeInTheDocument();
+    expect(screen.getByLabelText("Código de barras ou busca de produto")).toBeDisabled();
     expect(screen.getByText("Fundo: R$ 0,00")).toBeInTheDocument();
     expect(
       screen.getByText(/Nenhum produto cadastrado no PDV/i),
@@ -249,8 +251,15 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
     fireEvent.click(within(promoDialog).getByRole("button", { name: "Criar Promoção" }));
     expect(screen.getByText("Super Oferta Detergente")).toBeInTheDocument();
 
-    // 4. Vai ao PDV, bipa Caixa de Detergente (17896098900205 -> 24 UN por R$ 43,20), finaliza no Pix
+    // 4. Vai ao PDV, abre o caixa pelo fluxo real (pois PDV começa bloqueado com caixa fechado), bipa Caixa de Detergente e finaliza no Pix
     fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    expect(screen.getByText("PDV bloqueado — Caixa Fechado")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Abrir Caixa Agora" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir Caixa Agora" }));
+    fireEvent.click(screen.getByRole("button", { name: /Abrir Caixa e Iniciar Vendas/i }));
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    expect(screen.queryByText("PDV bloqueado — Caixa Fechado")).not.toBeInTheDocument();
+
     const pdvInput = screen.getByLabelText("Código de barras ou busca de produto");
     fireEvent.change(pdvInput, { target: { value: "17896098900205" } });
     fireEvent.keyDown(pdvInput, { key: "Enter", code: "Enter" });
@@ -271,7 +280,7 @@ describe("Fluxo Integrado End-to-End (Produtos -> Estoque -> Promoções -> PDV)
   });
 
   it("preserva aba ativa, sub-aba e carrinho do PDV após F5 (recarregamento da página)", () => {
-    const firstRender = render(<MercadosPadariasPage />);
+    const firstRender = render(<MercadosPadariasPage initialIsCashierOpen />);
 
     // 1. Parte do módulo zerado: cadastra produto em Produtos
     fireEvent.click(screen.getByRole("button", { name: "Produtos" }));
@@ -419,6 +428,7 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
 
     render(
       <MercadosPadariasPage
+        initialIsCashierOpen
         initialProducts={INITIAL_ERP_PRODUCTS}
         initialBatches={INITIAL_ERP_BATCHES}
       />,
@@ -475,6 +485,7 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
 
     render(
       <MercadosPadariasPage
+        initialIsCashierOpen
         initialProducts={INITIAL_ERP_PRODUCTS}
         initialBatches={INITIAL_ERP_BATCHES}
       />,
@@ -503,6 +514,7 @@ describe("PDV — Bipe Web Audio, Notificação de 2s e Pagamento só ao Finaliz
   it("não exibe formas de pagamento no Cupom Fiscal e mostra apenas ao clicar em Finalizar Venda", () => {
     render(
       <MercadosPadariasPage
+        initialIsCashierOpen
         initialProducts={INITIAL_ERP_PRODUCTS}
         initialBatches={INITIAL_ERP_BATCHES}
       />,
@@ -654,6 +666,7 @@ describe("PDV — Foco contínuo no leitor de código de barras", () => {
   it("mantém o input de código de barras sempre ativo ao abrir PDV, interagir com itens e fechar modal", async () => {
     render(
       <MercadosPadariasPage
+        initialIsCashierOpen
         initialProducts={INITIAL_ERP_PRODUCTS}
         initialBatches={INITIAL_ERP_BATCHES}
       />,
@@ -699,6 +712,7 @@ describe("PDV — Foco contínuo no leitor de código de barras", () => {
   it("oculta o menu lateral e o cabeçalho no modo terminal F11 deixando somente o PDV", async () => {
     render(
       <MercadosPadariasPage
+        initialIsCashierOpen
         initialProducts={INITIAL_ERP_PRODUCTS}
         initialBatches={INITIAL_ERP_BATCHES}
       />,
@@ -1000,5 +1014,106 @@ describe("Arquitetura Universal de Embalagens, Conversão de Saldo e Quebra", ()
     const caixaCard = screen.getByText("Sabonete Caixa Fechada").closest("div.group") as HTMLElement;
     fireEvent.click(within(caixaCard).getByRole("button", { name: /^UN$/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/quebra de embalagem bloqueada/i);
+  });
+});
+
+describe("PDV — Bloqueio quando o Caixa está Fechado", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("bloqueia leitura, botões e atalhos no PDV enquanto o caixa estiver fechado e libera após abrir o caixa", () => {
+    render(
+      <MercadosPadariasPage
+        initialProducts={INITIAL_ERP_PRODUCTS}
+        initialBatches={INITIAL_ERP_BATCHES}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+
+    expect(screen.getByText("Caixa Fechado")).toBeInTheDocument();
+    expect(screen.getByTestId("pdv-cashier-closed-banner")).toHaveTextContent(
+      "PDV bloqueado — Caixa Fechado",
+    );
+
+    const barcodeInput = screen.getByLabelText("Código de barras ou busca de produto");
+    expect(barcodeInput).toBeDisabled();
+    expect(screen.getByLabelText("Perfil de cliente no PDV")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Diminuir quantidade" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Aumentar quantidade" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Finalizar Venda \(F5\)/i })).toBeDisabled();
+
+    const aguaBtn = screen.getByRole("heading", { name: "Água Mineral 500ml" }).closest("button")!;
+    expect(aguaBtn).toBeDisabled();
+
+    // Tentativas programáticas (Enter, clique ou F5) não devem lançar item ou abrir modal de pagamento
+    fireEvent.click(aguaBtn);
+    fireEvent.keyDown(barcodeInput, { key: "Enter", code: "Enter" });
+    fireEvent.keyDown(window, { key: "F5", code: "F5" });
+    expect(screen.getByText("0 Itens")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Pagamento da Venda" })).not.toBeInTheDocument();
+
+    // Clicar em "Abrir Caixa Agora" no banner leva à tela Caixa, onde abrimos o turno
+    fireEvent.click(screen.getByRole("button", { name: "Abrir Caixa Agora" }));
+    expect(screen.getByRole("heading", { name: /O caixa está fechado no momento/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Abrir Caixa Agora" }));
+    fireEvent.click(screen.getByRole("button", { name: /Abrir Caixa e Iniciar Vendas/i }));
+
+    // Ao voltar para o PDV, os controles devem estar liberados para venda
+    fireEvent.click(screen.getByRole("button", { name: "PDV" }));
+    expect(screen.queryByTestId("pdv-cashier-closed-banner")).not.toBeInTheDocument();
+    expect(screen.getByText("Caixa Aberto Hoje")).toBeInTheDocument();
+
+    const unlockedInput = screen.getByLabelText("Código de barras ou busca de produto");
+    expect(unlockedInput).not.toBeDisabled();
+    fireEvent.change(unlockedInput, { target: { value: "111111" } });
+    fireEvent.keyDown(unlockedInput, { key: "Enter", code: "Enter" });
+    expect(screen.getByText("1 Item")).toBeInTheDocument();
+  });
+
+  it("impede venda e finalização no PdvScreen isolado quando isCashierOpen=false", () => {
+    const onFinishSale = vi.fn();
+    render(
+      <PdvScreen
+        isCashierOpen={false}
+        onFinishSale={onFinishSale}
+        initialCatalog={[
+          {
+            id: "prod-1",
+            name: "Café Torrado 500g",
+            barcode: "7891000200202",
+            unit: "UN",
+            unitPrice: 18,
+            stockQuantity: 10,
+            sellableStockQuantity: 10,
+          },
+        ]}
+        initialCart={[
+          {
+            product: {
+              id: "prod-1",
+              name: "Café Torrado 500g",
+              barcode: "7891000200202",
+              unit: "UN",
+              unitPrice: 18,
+              stockQuantity: 10,
+              sellableStockQuantity: 10,
+            },
+            quantity: 1,
+            discount: 0,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByTestId("pdv-cashier-closed-banner")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Diminuir Café Torrado 500g/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Aumentar Café Torrado 500g/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Finalizar Venda \(F5\)/i })).toBeDisabled();
+
+    fireEvent.keyDown(window, { key: "F5", code: "F5" });
+    expect(screen.queryByRole("dialog", { name: "Pagamento da Venda" })).not.toBeInTheDocument();
+    expect(onFinishSale).not.toHaveBeenCalled();
   });
 });

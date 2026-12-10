@@ -184,6 +184,8 @@ export default function PdvScreen({
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isModalOpenRef = useRef(false);
+  const isCashierOpenRef = useRef(isCashierOpen);
+  isCashierOpenRef.current = isCashierOpen;
 
   const isOtherEditableElement = (target: EventTarget | null): boolean => {
     if (!(target instanceof HTMLElement)) return false;
@@ -199,7 +201,7 @@ export default function PdvScreen({
 
   const focusBarcodeInput = (force = false) => {
     const input = barcodeInputRef.current;
-    if (!input) return;
+    if (!input || input.disabled || !isCashierOpenRef.current) return;
     if (!force) {
       if (isModalOpenRef.current) return;
       if (typeof document !== "undefined") {
@@ -336,11 +338,18 @@ export default function PdvScreen({
   isModalOpenRef.current = isPaymentModalOpen || Boolean(completedSaleReceipt);
 
   useEffect(() => {
+    if (!isCashierOpen) {
+      if (isPaymentModalOpen) {
+        setIsPaymentModalOpen(false);
+        setPaymentError(null);
+      }
+      return;
+    }
     if (!isPaymentModalOpen && !completedSaleReceipt) {
       scheduleFocusBarcodeInput(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPaymentModalOpen, completedSaleReceipt, isTerminalMode]);
+  }, [isCashierOpen, isPaymentModalOpen, completedSaleReceipt, isTerminalMode]);
 
   const paymentModalTitleId = useId();
   const receiptModalTitleId = useId();
@@ -471,6 +480,13 @@ export default function PdvScreen({
     packaging?: ProductPackaging,
     qtyMultiplier = 1,
   ) => {
+    if (!isCashierOpen) {
+      showScannerFeedback({
+        type: "error",
+        message: "Caixa fechado. Abra o caixa antes de registrar itens no PDV.",
+      });
+      return;
+    }
     setScannerFeedback(null);
     const safeMultiplier = Math.max(1, qtyMultiplier);
     const factor = Math.max(1, packaging?.factorToBase ?? 1);
@@ -598,7 +614,7 @@ export default function PdvScreen({
   };
 
   const handleUndoLastScanned = () => {
-    if (!lastScannedItem) return;
+    if (!isCashierOpen || !lastScannedItem) return;
     const targetId = lastScannedItem.product.id;
     const removeQty = lastScannedItem.quantity;
 
@@ -623,6 +639,13 @@ export default function PdvScreen({
   };
 
   const handleBarcodeOrSearchEnter = (rawQuery: string) => {
+    if (!isCashierOpen) {
+      showScannerFeedback({
+        type: "error",
+        message: "Caixa fechado. Abra o caixa antes de bipar produtos no PDV.",
+      });
+      return;
+    }
     const trimmed = rawQuery.trim();
     if (!trimmed) return;
     showScannerFeedback(null);
@@ -664,6 +687,7 @@ export default function PdvScreen({
   };
 
   const handleUpdateCartQuantity = (productId: string, delta: number) => {
+    if (!isCashierOpen) return;
     showScannerFeedback(null);
     scheduleFocusBarcodeInput(false);
     setCart((current) =>
@@ -707,6 +731,13 @@ export default function PdvScreen({
   };
 
   const handleOpenPaymentModal = (initialMethod?: PosPaymentMethod) => {
+    if (!isCashierOpen) {
+      showScannerFeedback({
+        type: "error",
+        message: "Caixa fechado. Abra o caixa para finalizar vendas no PDV.",
+      });
+      return;
+    }
     if (cart.length === 0) return;
     const method = initialMethod ?? selectedPayment;
     setSelectedPayment(method);
@@ -743,6 +774,11 @@ export default function PdvScreen({
 
   const handleConfirmOrLaunchPayment = () => {
     setPaymentError(null);
+
+    if (!isCashierOpen) {
+      setPaymentError("Caixa fechado. Abra o caixa para concluir a venda.");
+      return;
+    }
 
     if (remainingAmount <= 0) {
       return;
@@ -852,9 +888,13 @@ export default function PdvScreen({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey && event.key.toLowerCase() === "f") {
+      if (event.key === "F4") {
         event.preventDefault();
-        setIsNonFiscal((curr) => !curr);
+        if (isCashierOpen) {
+          onRequestCloseCashier?.();
+        } else {
+          onRequestOpenCashier?.();
+        }
         return;
       }
 
@@ -868,6 +908,18 @@ export default function PdvScreen({
           setPaymentError(null);
           return;
         }
+      }
+
+      if (!isCashierOpen) {
+        return;
+      }
+
+      if (event.key === "Alt" || (event.altKey && event.key.toLowerCase() === "f")) {
+        if (event.altKey && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          setIsNonFiscal((curr) => !curr);
+        }
+        return;
       }
 
       if (event.key === "F6") {
@@ -949,12 +1001,13 @@ export default function PdvScreen({
             <div className="flex items-center gap-2">
               <select
                 aria-label="Perfil de cliente no PDV"
+                disabled={!isCashierOpen}
                 value={activeCustomerProfileId}
                 onChange={(event) => {
                   setActiveCustomerProfileId(event.target.value);
                   scheduleFocusBarcodeInput(false);
                 }}
-                className="h-[26px] max-w-[190px] rounded-full border border-slate-300 bg-white px-2.5 text-[10px] font-semibold text-slate-700 outline-none focus:border-[#203f9f]"
+                className="h-[26px] max-w-[190px] rounded-full border border-slate-300 bg-white px-2.5 text-[10px] font-semibold text-slate-700 outline-none focus:border-[#203f9f] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60"
               >
                 <option value="">Venda Balcão (Padrão)</option>
                 {bookletCustomers.map((customer) => (
@@ -1013,6 +1066,32 @@ export default function PdvScreen({
               </button>
             </div>
           </div>
+
+          {!isCashierOpen && (
+            <div
+              data-testid="pdv-cashier-closed-banner"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200 bg-amber-50/80 px-4 py-2.5"
+            >
+              <div className="flex items-center gap-2.5">
+                <LockClosedIcon className="h-5 w-5 shrink-0 text-[#ff8d28]" />
+                <div>
+                  <p className="text-[12px] font-bold text-slate-900">
+                    PDV bloqueado — Caixa Fechado
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Para bipar produtos, lançar itens ou finalizar vendas no PDV, abra o caixa primeiro.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRequestOpenCashier?.()}
+                className="inline-flex h-[32px] items-center justify-center rounded-[8px] bg-[#008f58] px-4 text-[12px] font-semibold text-white shadow-xs transition-colors hover:bg-[#007a4b]"
+              >
+                Abrir Caixa Agora
+              </button>
+            </div>
+          )}
 
           {productNotification && (
             <div
@@ -1116,11 +1195,12 @@ export default function PdvScreen({
               <button
                 type="button"
                 aria-label="Diminuir quantidade"
+                disabled={!isCashierOpen}
                 onClick={() => {
                   setInputQuantity((q) => Math.max(1, q - 1));
                   scheduleFocusBarcodeInput(false);
                 }}
-                className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-slate-600 shadow-2xs hover:bg-slate-100"
+                className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-slate-600 shadow-2xs hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <MinusIcon className="h-3 w-3" />
               </button>
@@ -1130,11 +1210,12 @@ export default function PdvScreen({
               <button
                 type="button"
                 aria-label="Aumentar quantidade"
+                disabled={!isCashierOpen}
                 onClick={() => {
                   setInputQuantity((q) => q + 1);
                   scheduleFocusBarcodeInput(false);
                 }}
-                className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#2563eb] shadow-2xs hover:bg-slate-100"
+                className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#2563eb] shadow-2xs hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <PlusIcon className="h-3 w-3" />
               </button>
@@ -1145,7 +1226,8 @@ export default function PdvScreen({
             <MagnifyingGlassIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               ref={barcodeInputRef}
-              autoFocus
+              autoFocus={isCashierOpen}
+              disabled={!isCashierOpen}
               type="text"
               value={searchAndBarcodeQuery}
               onChange={(event) => setSearchAndBarcodeQuery(event.target.value)}
@@ -1160,9 +1242,13 @@ export default function PdvScreen({
                   handleBarcodeOrSearchEnter(searchAndBarcodeQuery);
                 }
               }}
-              placeholder="Digite o código de barras ou busque o produto..."
+              placeholder={
+                isCashierOpen
+                  ? "Digite o código de barras ou busque o produto..."
+                  : "Abra o caixa para bipar ou buscar produtos..."
+              }
               aria-label="Código de barras ou busca de produto"
-              className="h-[40px] w-full rounded-[8px] border border-slate-200 bg-[#f3f4f6] pl-10 pr-4 text-[13px] text-slate-800 placeholder:text-slate-400 focus:border-[#203f9f] focus:bg-white focus:ring-2 focus:ring-[#203f9f]/20 focus:outline-none"
+              className="h-[40px] w-full rounded-[8px] border border-slate-200 bg-[#f3f4f6] pl-10 pr-4 text-[13px] text-slate-800 placeholder:text-slate-400 focus:border-[#203f9f] focus:bg-white focus:ring-2 focus:ring-[#203f9f]/20 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
             />
           </div>
         </section>
@@ -1182,7 +1268,11 @@ export default function PdvScreen({
         )}
 
         {/* Product Grid (3 Columns - Multi-Embalagens + Promoções + Trava de Estoque) */}
-        <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <section
+          className={`grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 ${
+            !isCashierOpen ? "opacity-60" : ""
+          }`}
+        >
           {filteredProducts.length === 0 ? (
             <div className="col-span-full rounded-[10px] border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-[12px] text-slate-500">
               {activeCatalog.length === 0
@@ -1219,8 +1309,9 @@ export default function PdvScreen({
               >
                 <button
                   type="button"
+                  disabled={!isCashierOpen}
                   onClick={() => handleAddProductToCart(product, inputQuantity)}
-                  className="text-left"
+                  className="text-left disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="inline-block rounded bg-[#f1f5f9] px-2 py-0.5 text-[10px] font-semibold text-slate-600">
@@ -1287,6 +1378,7 @@ export default function PdvScreen({
                     <div className="mt-2 flex flex-wrap gap-1">
                       {pkgs.map((pkg) => {
                         const disabled =
+                          !isCashierOpen ||
                           regularPrice <= 0 ||
                           (product.sellableStockQuantity !== undefined &&
                             pkg.factorToBase > remainingSellable);
@@ -1377,11 +1469,12 @@ export default function PdvScreen({
                       <div className="inline-flex h-6 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2">
                         <button
                           type="button"
+                          disabled={!isCashierOpen}
                           onClick={() =>
                             handleUpdateCartQuantity(item.product.id, -1)
                           }
                           aria-label={`Diminuir ${item.product.name}`}
-                          className="text-slate-500 hover:text-slate-800"
+                          className="text-slate-500 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <MinusIcon className="h-3 w-3" />
                         </button>
@@ -1390,11 +1483,12 @@ export default function PdvScreen({
                         </span>
                         <button
                           type="button"
+                          disabled={!isCashierOpen}
                           onClick={() =>
                             handleUpdateCartQuantity(item.product.id, 1)
                           }
                           aria-label={`Aumentar ${item.product.name}`}
-                          className="text-slate-500 hover:text-slate-800"
+                          className="text-slate-500 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <PlusIcon className="h-3 w-3" />
                         </button>
@@ -1437,9 +1531,15 @@ export default function PdvScreen({
             </p>
           )}
 
+          {!isCashierOpen && (
+            <p className="mt-2 text-[11px] font-semibold text-amber-700">
+              Abra o caixa para liberar as vendas.
+            </p>
+          )}
+
           <button
             type="button"
-            disabled={cart.length === 0}
+            disabled={!isCashierOpen || cart.length === 0}
             onClick={() => handleOpenPaymentModal()}
             className="mt-4 flex h-[44px] w-full items-center justify-center rounded-[8px] bg-[#203f9f] text-[15px] font-semibold text-white shadow-xs transition-colors hover:bg-[#153488] disabled:cursor-not-allowed disabled:bg-[#4f67b0]"
           >
