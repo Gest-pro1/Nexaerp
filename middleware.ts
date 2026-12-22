@@ -37,7 +37,6 @@ export function middleware(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const isProtectedRoute =
-    pathname.startsWith('/Admin') ||
     pathname.startsWith('/menu-modulos') ||
     pathname.startsWith('/modulos');
 
@@ -51,5 +50,5 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/Admin/:path*', '/menu-modulos/:path*', '/modulos/:path*'],
+  matcher: ['/menu-modulos/:path*', '/modulos/:path*'],
 };

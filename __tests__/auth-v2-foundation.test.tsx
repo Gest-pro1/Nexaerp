@@ -109,12 +109,12 @@ describe('Etapa 4B-5 Fase 1 — Testes Unitários (Middleware V2)', () => {
     });
     expect(isTokenStructurallyValid(futureJwtWithoutRole)).toBe(true);
 
-    const reqNoToken = new NextRequest('https://app.nexaerp.com.br/Admin');
+    const reqNoToken = new NextRequest('https://app.nexaerp.com.br/menu-modulos');
     const resNoToken = middleware(reqNoToken);
     expect(resNoToken.status).toBe(307);
-    expect(resNoToken.headers.get('location')).toContain('/login?redirect=%2FAdmin');
+    expect(resNoToken.headers.get('location')).toContain('/login?redirect=%2Fmenu-modulos');
 
-    const reqWithJwt = new NextRequest('https://app.nexaerp.com.br/Admin', {
+    const reqWithJwt = new NextRequest('https://app.nexaerp.com.br/menu-modulos', {
       headers: { cookie: `nexaerp_token=${futureJwtWithoutRole}` },
     });
     const resWithJwt = middleware(reqWithJwt);
@@ -184,7 +184,8 @@ describe('Etapa 4B-5 Fase 1 — 14 Cenários Obrigatórios (Mocks HTTP / Compone
 
     await waitFor(() => {
       expect(loginSpy).toHaveBeenCalledTimes(2);
-      expect(mockPush).toHaveBeenCalledWith('/Admin');
+      expect(screen.getByText(/migrado para a plataforma basesys/i)).toBeInTheDocument();
+      expect(mockPush).not.toHaveBeenCalledWith('/Admin');
     });
   });
 

@@ -184,16 +184,6 @@ export default function MenuModulosPage() {
 					Acessar Painel
 					<ArrowRightIcon aria-hidden="true" className="size-4" strokeWidth={2} />
 				</button>
-
-				{isAdminAccess && (
-					<button
-						type="button"
-						onClick={() => router.push("/Admin")}
-						className="mt-2.5 flex min-h-10 w-full items-center justify-center rounded-[7px] border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer"
-					>
-						Voltar ao Painel Admin
-					</button>
-				)}
 			</section>
 		</main>
 	);

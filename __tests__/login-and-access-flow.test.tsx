@@ -274,7 +274,7 @@ describe('Unified Login & Access Flow (V2)', () => {
     });
   });
 
-  it('redirects platform admin (actorTipo=admin_plataforma) to /Admin upon successful login', async () => {
+  it('blocks platform admin (actorTipo=admin_plataforma) on NexaERP login after BaseSys migration', async () => {
     vi.spyOn(api.auth, 'login').mockResolvedValueOnce({
       primeiroAcessoObrigatorio: false,
       access_token: 'fake_admin_token',
@@ -294,7 +294,8 @@ describe('Unified Login & Access Flow (V2)', () => {
     fireEvent.click(screen.getByRole('button', { name: /entrar no sistema/i }));
 
     await waitFor(() => {
-      expect(mockPush).toHaveBeenCalledWith('/Admin');
+      expect(screen.getByText(/migrado para a plataforma basesys/i)).toBeInTheDocument();
+      expect(mockPush).not.toHaveBeenCalledWith('/Admin');
     });
   });
 

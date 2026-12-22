@@ -102,13 +102,67 @@ function CadastroFormContent() {
     setPlanosLoading(true)
     setPlanosError(null)
 
-    const [planosResult, configResult] = await Promise.allSettled([
-      api.planos.list(),
-      api.admin.getPublicConfig(),
-    ])
+    const configPromise = api.admin.getPublicConfig()
+      .then((configs) => {
+        if (!configs) return
+        setManutencaoGlobal(Boolean(configs.manutencaoGlobal))
 
-    if (planosResult.status === "fulfilled") {
-      const apiPlanos = planosResult.value
+        const baseSegs: Record<string, { disponivel: boolean; manutencao: boolean }> = {
+          lojas: { disponivel: true, manutencao: false },
+          saloes: { disponivel: true, manutencao: false },
+          bares: { disponivel: true, manutencao: false },
+          mercados: { disponivel: true, manutencao: false },
+        }
+        const mergedSegs: Record<string, { disponivel: boolean; manutencao: boolean }> =
+          Object.assign({}, baseSegs, configs.segmentos || {})
+
+        if (Array.isArray(configs.segmentosLista) && configs.segmentosLista.length > 0) {
+          const defaultByCode = new Map(DEFAULT_BUSINESS_TYPES.map((item) => [item.id, item]))
+          const nextList: BusinessTypeOption[] = []
+          for (const seg of [...configs.segmentosLista].sort(
+            (a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0),
+          )) {
+            if (!isValidSegmentoCodigo(seg.codigo)) continue
+            mergedSegs[seg.codigo] = {
+              disponivel: Boolean(seg.disponivel),
+              manutencao: Boolean(seg.em_manutencao),
+            }
+            const fallbackMeta = defaultByCode.get(seg.codigo)
+            nextList.push({
+              id: seg.codigo,
+              title: seg.nome || fallbackMeta?.title || seg.codigo,
+              description: seg.descricao || fallbackMeta?.description || "",
+            })
+          }
+          if (nextList.length > 0) {
+            setBusinessTypes(nextList)
+          }
+        }
+
+        setSegmentosConfig(mergedSegs)
+        setSelectedBusinessType((prev) => {
+          const currentCfg = mergedSegs[prev]
+          if (
+            isValidSegmentoCodigo(prev) &&
+            currentCfg &&
+            currentCfg.disponivel !== false &&
+            !currentCfg.manutencao
+          ) {
+            return prev
+          }
+          const firstActive = (Object.keys(mergedSegs) as string[]).find(
+            (codigo) =>
+              isValidSegmentoCodigo(codigo) &&
+              mergedSegs[codigo]?.disponivel !== false &&
+              !mergedSegs[codigo]?.manutencao,
+          )
+          return firstActive || ""
+        })
+      })
+      .catch(() => {})
+
+    try {
+      const apiPlanos = await api.planos.list()
       if (!Array.isArray(apiPlanos) || apiPlanos.length === 0) {
         setAvailablePlans([])
         setSelectedPlan("")
@@ -148,77 +202,64 @@ function CadastroFormContent() {
         })
         setPlanosError(null)
       }
-    } else {
+    } catch (err: any) {
       setAvailablePlans([])
       setSelectedPlan("")
       setPlanosError(
-        planosResult.reason?.message ||
+        err?.message ||
           "Não foi possível carregar os planos do servidor. Tente novamente.",
       )
+    } finally {
+      setPlanosLoading(false)
     }
 
-    if (configResult.status === "fulfilled" && configResult.value) {
-      const configs = configResult.value
-      setManutencaoGlobal(Boolean(configs.manutencaoGlobal))
-
-      const baseSegs: Record<string, { disponivel: boolean; manutencao: boolean }> = {
-        lojas: { disponivel: true, manutencao: false },
-        saloes: { disponivel: true, manutencao: false },
-        bares: { disponivel: true, manutencao: false },
-        mercados: { disponivel: true, manutencao: false },
-      }
-      const mergedSegs: Record<string, { disponivel: boolean; manutencao: boolean }> =
-        Object.assign({}, baseSegs, configs.segmentos || {})
-
-      if (Array.isArray(configs.segmentosLista) && configs.segmentosLista.length > 0) {
-        const defaultByCode = new Map(DEFAULT_BUSINESS_TYPES.map((item) => [item.id, item]))
-        const nextList: BusinessTypeOption[] = []
-        for (const seg of [...configs.segmentosLista].sort(
-          (a, b) => (Number(a.ordem) || 0) - (Number(b.ordem) || 0),
-        )) {
-          if (!isValidSegmentoCodigo(seg.codigo)) continue
-          mergedSegs[seg.codigo] = {
-            disponivel: Boolean(seg.disponivel),
-            manutencao: Boolean(seg.em_manutencao),
-          }
-          const fallbackMeta = defaultByCode.get(seg.codigo)
-          nextList.push({
-            id: seg.codigo,
-            title: seg.nome || fallbackMeta?.title || seg.codigo,
-            description: seg.descricao || fallbackMeta?.description || "",
-          })
-        }
-        if (nextList.length > 0) {
-          setBusinessTypes(nextList)
-        }
-      }
-
-      setSegmentosConfig(mergedSegs)
-      setSelectedBusinessType((prev) => {
-        const currentCfg = mergedSegs[prev]
-        if (
-          isValidSegmentoCodigo(prev) &&
-          currentCfg &&
-          currentCfg.disponivel !== false &&
-          !currentCfg.manutencao
-        ) {
-          return prev
-        }
-        const firstActive = (Object.keys(mergedSegs) as string[]).find(
-          (codigo) =>
-            isValidSegmentoCodigo(codigo) &&
-            mergedSegs[codigo]?.disponivel !== false &&
-            !mergedSegs[codigo]?.manutencao,
-        )
-        return firstActive || ""
-      })
-    }
-
-    setPlanosLoading(false)
+    void configPromise
   }, [initialPlanParam])
 
   useEffect(() => {
     loadCatalogData()
+    const shouldReload = (raw?: any) => {
+      const sis = String(raw?.sistema || "all").toLowerCase()
+      if (sis === "all" || sis === "nexaerp") {
+        void loadCatalogData()
+      }
+    }
+    const onFocus = () => void loadCatalogData()
+    const onVis = () => {
+      if (document.visibilityState === "visible") void loadCatalogData()
+    }
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== "basesys_planos_catalog_sync" || !ev.newValue) return
+      try {
+        shouldReload(JSON.parse(ev.newValue))
+      } catch {
+        void loadCatalogData()
+      }
+    }
+    let bc: BroadcastChannel | null = null
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        bc = new BroadcastChannel("basesys_planos_sync")
+        bc.onmessage = (ev: MessageEvent) => shouldReload(ev.data)
+      }
+    } catch {
+      bc = null
+    }
+    window.addEventListener("focus", onFocus)
+    document.addEventListener("visibilitychange", onVis)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      window.removeEventListener("focus", onFocus)
+      document.removeEventListener("visibilitychange", onVis)
+      window.removeEventListener("storage", onStorage)
+      if (bc) {
+        try {
+          bc.close()
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }, [loadCatalogData])
 
   // ── Dados da Empresa ──
@@ -472,101 +513,65 @@ function CadastroFormContent() {
 
     const cicloCobranca = resolveCicloCobranca(isAnnual)
     const selectedPrice = isAnnual ? planSelected.annualPrice : planSelected.monthlyPrice
-    const fingerprint = [
-      planSelected.id,
-      cicloCobranca,
-      selectedBusinessType,
-      email.trim().toLowerCase(),
-      cnpj.replace(/\D/g, ""),
-    ].join("|")
+    if (selectedPrice <= 0) {
+      setSubmitError(
+        isAnnual
+          ? "Este plano não possui valor anual disponível. Selecione cobrança mensal ou outro plano."
+          : "Este plano não possui valor mensal disponível para contratação online.",
+      )
+      return
+    }
 
     setIsSubmitting(true)
     try {
-      let checkoutSessionId: string | undefined
-      let createdPedidoId: string | undefined
-
-      if (selectedPrice > 0) {
-        if (pendingSessionRef.current && pendingSessionRef.current.fingerprint === fingerprint) {
-          checkoutSessionId = pendingSessionRef.current.checkoutSessionId
-          createdPedidoId = pendingSessionRef.current.pedidoId
-        } else {
-          const sessionRes = await api.pedidos.criarCheckoutSession({
-            planoId: planSelected.id,
-            cicloCobranca,
-            segmentoCodigo: selectedBusinessType,
-            clienteNome: nomeCompleto.trim(),
-            clienteEmail: email.trim().toLowerCase(),
-            clienteCpfCnpj: cnpj.trim(),
-            clienteTelefone: telefone.trim(),
-          })
-
-          if (!sessionRes?.success || !sessionRes?.checkoutSessionId) {
-            throw new Error("Não foi possível criar a sessão de checkout para o pedido.")
-          }
-
-          checkoutSessionId = sessionRes.checkoutSessionId
-          createdPedidoId = sessionRes.pedidoId
-          pendingSessionRef.current = {
-            fingerprint,
-            checkoutSessionId,
-            pedidoId: createdPedidoId,
-          }
-        }
-      }
-
-      const registerPayload: RegisterRequestV2 = {
-        razaoSocial: razaoSocial.trim(),
-        cnpj: cnpj.trim(),
-        email: email.trim(),
-        telefone: telefone.trim(),
-        cep: cep.trim(),
+      const cadastroRes = await api.basesysCheckout.criarCadastroNexa({
+        razao_social: razaoSocial.trim(),
+        cnpj: cnpj.replace(/\D/g, ""),
+        telefone: telefone.replace(/\D/g, ""),
+        cep: cep.replace(/\D/g, ""),
         rua: rua.trim(),
         numero: numero.trim(),
         complemento: complemento?.trim() || undefined,
         bairro: bairro.trim(),
         uf: selectedState.trim().toUpperCase(),
         cidade: selectedCity.trim(),
-        responsavelNome: nomeCompleto.trim(),
-        responsavelCpf: cpf.trim(),
-        planoId: planSelected.id,
-        segmentoCodigo: selectedBusinessType,
-        cicloCobranca,
-        ...(checkoutSessionId ? { checkoutSessionId } : {}),
+        responsavel_nome: nomeCompleto.trim(),
+        responsavel_cpf: cpf.replace(/\D/g, ""),
+        responsavel_email: email.trim().toLowerCase(),
+        segmento_codigo: selectedBusinessType,
+        plano_id: planSelected.id,
+        ciclo_cobranca: cicloCobranca,
+        valor_esperado: selectedPrice,
+      })
+
+      if (!cadastroRes?.checkout_id || !cadastroRes?.checkout_token) {
+        throw new Error("Não foi possível iniciar a sessão de checkout na BaseSys.")
       }
 
-      const result = await api.auth.register(registerPayload)
-      if (!result?.success || !result?.empresaId) {
-        throw new Error(result?.message || "Não foi possível confirmar o cadastro da empresa.")
+      try {
+        window.sessionStorage.setItem(
+          `basesys_nexa_checkout_token:${cadastroRes.checkout_id}`,
+          cadastroRes.checkout_token,
+        )
+      } catch {
+        /* ignore storage restrictions */
       }
 
       pendingSessionRef.current = null
 
-      if (result.planoGratuito || selectedPrice <= 0) {
-        router.push(
-          buildSucessoUrl({
-            empresaId: result.empresaId,
-            plan: planSelected.name,
-            frequency: isAnnual ? "Ano" : "Mês",
-            company: razaoSocial.trim(),
-            email: email.trim(),
-            modulo: selectedBusinessType,
-            planoGratuito: true,
-          }),
-        )
-        return
-      }
-
       router.push(
         buildPaymentUrl({
-          empresaId: result.empresaId,
-          faturaId: result.faturaId || undefined,
-          pedidoId: result.pedidoId || createdPedidoId || undefined,
-          assinaturaId: result.assinaturaId || undefined,
-          checkoutSessionId,
+          provider: "basesys",
+          checkoutId: cadastroRes.checkout_id,
+          faturaId: cadastroRes.fatura_id || undefined,
+          assinaturaId: cadastroRes.assinatura_id || undefined,
           modulo: selectedBusinessType,
         }),
       )
     } catch (err: any) {
+      if (err?.codigo === "CATALOGO_DESATUALIZADO") {
+        await loadCatalogData()
+      }
       setSubmitError(err?.message || "Erro ao cadastrar empresa. Tente novamente.")
     } finally {
       setIsSubmitting(false)

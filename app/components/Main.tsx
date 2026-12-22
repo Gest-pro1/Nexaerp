@@ -69,6 +69,48 @@ export default function Main() {
 
   useEffect(() => {
     loadPlanos();
+    const shouldReload = (raw?: any) => {
+      const sis = String(raw?.sistema || 'all').toLowerCase();
+      if (sis === 'all' || sis === 'nexaerp') {
+        void loadPlanos();
+      }
+    };
+    const onFocus = () => void loadPlanos();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void loadPlanos();
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== 'basesys_planos_catalog_sync' || !ev.newValue) return;
+      try {
+        shouldReload(JSON.parse(ev.newValue));
+      } catch {
+        void loadPlanos();
+      }
+    };
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('basesys_planos_sync');
+        bc.onmessage = (ev: MessageEvent) => shouldReload(ev.data);
+      }
+    } catch {
+      bc = null;
+    }
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('storage', onStorage);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
   }, [loadPlanos]);
 
   const handleSelectPlan = (tier: PlanDisplayData) => {
@@ -236,29 +278,38 @@ export default function Main() {
 
                     {/* Preço */}
                     <p className="mt-8 text-3xl sm:text-4xl font-bold text-center">
-                      {tier.priceFormatted[frequency.value]}
-                      <span
-                        className={classNames(
-                          'ml-1 text-sm',
-                          isSelected ? 'text-white/70' : 'text-gray-500',
-                        )}
-                      >
-                        {frequency.priceSuffix}
-                      </span>
+                      {frequency.value === 'Ano' && tier.annualPrice <= 0
+                        ? 'Sob consulta'
+                        : tier.priceFormatted[frequency.value]}
+                      {!(frequency.value === 'Ano' && tier.annualPrice <= 0) && (
+                        <span
+                          className={classNames(
+                            'ml-1 text-sm',
+                            isSelected ? 'text-white/70' : 'text-gray-500',
+                          )}
+                        >
+                          {frequency.priceSuffix}
+                        </span>
+                      )}
                     </p>
 
                     {/* Botão */}
                     <button
+                      disabled={frequency.value === 'Ano' && tier.annualPrice <= 0}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleSelectPlan(tier);
                       }}
                       className={classNames(
                         isSelected ? 'bg-white text-[#0B0B3B]' : 'bg-[#00218F] text-white',
-                        'mt-8 w-full rounded-xl py-3 text-sm font-semibold transition hover:scale-[1.02]',
+                        'mt-8 w-full rounded-xl py-3 text-sm font-semibold transition hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed',
                       )}
                     >
-                      {isSelected ? 'Continuar com este plano' : 'Selecionar Plano'}
+                      {frequency.value === 'Ano' && tier.annualPrice <= 0
+                        ? 'Ciclo anual indisponível'
+                        : isSelected
+                          ? 'Continuar com este plano'
+                          : 'Selecionar Plano'}
                     </button>
 
                     {/* Features */}

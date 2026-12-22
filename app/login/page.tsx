@@ -71,7 +71,8 @@ export default function LoginPage() {
       }
 
       if (isPlatformAdmin(result.user)) {
-        router.push('/Admin');
+        clearAuth();
+        setError('O painel SuperAdmin foi migrado para a plataforma BaseSys.');
         return;
       }
 

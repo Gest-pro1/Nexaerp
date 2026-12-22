@@ -78,6 +78,7 @@ export interface PlanoCatalogoPublicoV2 {
   recursos: string | null;
   destaque: boolean;
   ordem: number;
+  limites?: Record<string, any>;
   modulos_inclusos: string[];
   modulos_detalhes: PlanoModuloDetalheV2[];
 }
@@ -749,6 +750,52 @@ function emitAuthEvent(detail: AuthHttpEvent): void {
   window.dispatchEvent(new CustomEvent<AuthHttpEvent>(AUTH_EVENT_NAME, { detail }));
 }
 
+export const getBaseSysApiBase = () => {
+  const raw = process.env.NEXT_PUBLIC_BASESYS_API_URL;
+  if (raw && raw !== 'undefined') {
+    return raw.trim().replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)) {
+    return 'http://127.0.0.1:3002';
+  }
+  return process.env.NODE_ENV === 'production'
+    ? 'https://basesys-api.shardweb.app'
+    : 'http://127.0.0.1:3002';
+};
+
+function mapPlanoBaseSysToPublicoV2(p: any): PlanoCatalogoPublicoV2 {
+  const valorMensal = Number(p?.preco_mensal ?? p?.valor_mensal ?? 0);
+  const valorAnualRaw = p?.preco_anual ?? p?.valor_anual;
+  const valorAnual =
+    valorAnualRaw !== null && valorAnualRaw !== undefined && String(valorAnualRaw) !== ''
+      ? Number(valorAnualRaw)
+      : 0;
+  const modulosInclusos: string[] = Array.isArray(p?.modulos_inclusos)
+    ? p.modulos_inclusos
+    : Array.isArray(p?.modulos_slugs)
+      ? p.modulos_slugs
+      : [];
+  const modulosDetalhes: PlanoModuloDetalheV2[] = Array.isArray(p?.modulos_detalhes)
+    ? p.modulos_detalhes
+    : modulosInclusos.map((slug) => ({ id: slug, slug, nome: slug }));
+  return {
+    id: String(p.id),
+    codigo: String(p.codigo || p.id),
+    nome: String(p.nome || ''),
+    descricao: p.descricao ?? null,
+    preco_mensal: Number.isFinite(valorMensal) ? valorMensal : 0,
+    preco_anual: Number.isFinite(valorAnual) ? valorAnual : 0,
+    periodicidade_padrao_dias: 30,
+    max_usuarios: p.max_usuarios ?? null,
+    recursos: p.recursos ?? null,
+    destaque: Boolean(p.destaque),
+    ordem: Number(p.ordem ?? 0) || 0,
+    limites: p.limites && typeof p.limites === 'object' && !Array.isArray(p.limites) ? p.limites : {},
+    modulos_inclusos: modulosInclusos,
+    modulos_detalhes: modulosDetalhes,
+  };
+}
+
 export const getApiBase = () => {
   const raw = process.env.NEXT_PUBLIC_API_URL;
   let url = (raw && raw !== 'undefined' ? raw : 'https://api.nexaerp.com.br/api').trim();
@@ -1041,20 +1088,38 @@ export const api = {
       ),
   },
   planos: {
-    list: () =>
-      fetchAPI<PlanoCatalogoPublicoV2[]>('/planos', {
+    list: async (): Promise<PlanoCatalogoPublicoV2[]> => {
+      const baseSysUrl = getBaseSysApiBase();
+      const response = await fetch(`${baseSysUrl}/api/basesys-public/planos?sistema=nexaerp`, {
         cache: 'no-store',
-        skipAuthHandling: true,
-      }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          payload?.erro || payload?.message || `Erro HTTP ${response.status} ao carregar planos na BaseSys.`,
+        );
+      }
+      const lista = Array.isArray(payload?.planos) ? payload.planos : Array.isArray(payload) ? payload : [];
+      return lista.map(mapPlanoBaseSysToPublicoV2);
+    },
     listAdmin: () =>
       fetchAPI<PlanoAdminV2[]>('/planos/admin/todos', {
         cache: 'no-store',
       }),
-    get: (id: string) =>
-      fetchAPI<PlanoCatalogoPublicoV2>(`/planos/${encodeURIComponent(id)}`, {
-        cache: 'no-store',
-        skipAuthHandling: true,
-      }),
+    get: async (id: string): Promise<PlanoCatalogoPublicoV2> => {
+      const baseSysUrl = getBaseSysApiBase();
+      const response = await fetch(
+        `${baseSysUrl}/api/basesys-public/planos/${encodeURIComponent(id)}?sistema=nexaerp`,
+        { cache: 'no-store' },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.plano) {
+        throw new Error(
+          payload?.erro || payload?.message || `Plano não encontrado ou inativo (HTTP ${response.status}).`,
+        );
+      }
+      return mapPlanoBaseSysToPublicoV2(payload.plano);
+    },
     create: (data: CreatePlanoRequestV2) =>
       fetchAPI<PlanoAdminV2>('/planos', {
         method: 'POST',
@@ -1391,5 +1456,124 @@ export const api = {
         cache: 'no-store',
         skipAuthHandling: true,
       }),
+  },
+  basesysCheckout: {
+    criarCadastroNexa: async (payload: {
+      razao_social: string;
+      cnpj: string;
+      telefone: string;
+      cep: string;
+      rua: string;
+      numero: string;
+      complemento?: string;
+      bairro: string;
+      uf: string;
+      cidade: string;
+      responsavel_nome: string;
+      responsavel_cpf: string;
+      responsavel_email: string;
+      segmento_codigo: string;
+      plano_id: string;
+      ciclo_cobranca: 'mensal' | 'anual';
+      valor_esperado?: number;
+    }) => {
+      const res = await fetch(`${getBaseSysApiBase()}/api/basesys-public/cadastros/nexaerp`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          (Array.isArray(data?.erros) ? data.erros.join('\n') : null) ||
+          data?.erro ||
+          data?.message ||
+          `Erro HTTP ${res.status}`;
+        throw Object.assign(new Error(msg), {
+          status: res.status,
+          codigo: data?.codigo || null,
+          valor_atual: data?.valor_atual ?? null,
+          catalogo_versao: data?.catalogo_versao ?? null,
+        });
+      }
+      return data as {
+        checkout_id: string;
+        checkout_token: string;
+        status: string;
+        expira_em: string;
+        fatura_id: string;
+        assinatura_id: string;
+        valor: number;
+        ciclo_cobranca: 'mensal' | 'anual';
+        segmento_codigo: string;
+        plano: { id: string; nome: string; descricao: string | null; recursos: string | null; max_usuarios: number | null; limites?: Record<string, any> };
+        empresa: { razao_social: string; email: string };
+      };
+    },
+    consultarCheckoutNexa: async (checkoutId: string, checkoutToken: string) => {
+      const res = await fetch(
+        `${getBaseSysApiBase()}/api/basesys-public/nexaerp/checkouts/${encodeURIComponent(checkoutId)}`,
+        {
+          cache: 'no-store',
+          headers: { 'X-Checkout-Token': checkoutToken },
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.message || `Erro HTTP ${res.status}`);
+      }
+      return data as {
+        checkout_id: string;
+        sistema: 'nexaerp';
+        status: string;
+        fatura_status: string;
+        metodo_pagamento: 'pix' | 'cartao' | null;
+        valor: number;
+        ciclo_cobranca: 'mensal' | 'anual';
+        expira_em: string;
+        pago_em: string | null;
+        empresa: { razao_social: string; email: string };
+        plano: { id: string; nome: string; descricao: string | null; recursos: string | null; max_usuarios: number | null; limites?: Record<string, any> };
+        pix: { copia_e_cola: string; qr_code_base64: string | null; expira_em: string | null } | null;
+      };
+    },
+    pagarCheckoutNexa: async (
+      checkoutId: string,
+      checkoutToken: string,
+      idempotencyKey: string,
+      payload:
+        | { metodo: 'pix' }
+        | {
+            metodo: 'cartao';
+            cartao: { holderName: string; number: string; expiryMonth: string; expiryYear: string; ccv: string };
+          },
+    ) => {
+      const res = await fetch(
+        `${getBaseSysApiBase()}/api/basesys-public/nexaerp/checkouts/${encodeURIComponent(checkoutId)}/pagar`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Checkout-Token': checkoutToken,
+            'X-Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.message || `Erro HTTP ${res.status}`);
+      }
+      return data as {
+        ok: boolean;
+        idempotente?: boolean;
+        metodo: 'pix' | 'cartao';
+        status: string;
+        gateway_status?: string;
+        payment_id: string;
+        pix?: { copia_e_cola: string; qr_code_base64: string | null; expira_em: string | null };
+      };
+    },
   },
 };

@@ -423,29 +423,24 @@ describe('Fase 2 [Mocks HTTP/UI] — Landing, Cadastro, Checkout, Pagamento e Co
       },
     });
 
-    const sessionSpy = vi.spyOn(api.pedidos, 'criarCheckoutSession').mockResolvedValueOnce({
-      success: true,
-      checkoutSessionId: 'chk_sess_abc',
-      pedidoId: PEDIDO_ID,
-      empresaId: null,
-      assinaturaId: null,
-      valorCalculado: 1499.0,
-      cicloCobranca: 'anual',
-      segmento: { id: 2, codigo: 'mercados', nome: 'Mercados e Padarias' },
-      plano: { id: PLAN_PRO_ID, codigo: 'pro', nome: 'Nexa Gestão Pro' },
-    });
-
-    const registerSpy = vi.spyOn(api.auth, 'register').mockResolvedValueOnce({
-      success: true,
-      empresaId: EMPRESA_ID,
-      userId: 'u0000000-0000-4000-8000-000000000505',
-      assinaturaId: ASSINATURA_ID,
-      licencaId: 'l0000000-0000-4000-8000-000000000606',
-      pedidoId: PEDIDO_ID,
-      faturaId: FATURA_ID,
-      planoGratuito: false,
-      primeiroAcessoObrigatorio: true,
-      message: 'Empresa cadastrada!',
+    const baseSysCadSpy = vi.spyOn(api.basesysCheckout, 'criarCadastroNexa').mockResolvedValueOnce({
+      checkout_id: 'chk_basesys_abc',
+      checkout_token: 'tok_basesys_abc',
+      status: 'aguardando_pagamento',
+      expira_em: new Date(Date.now() + 86400000).toISOString(),
+      fatura_id: FATURA_ID,
+      assinatura_id: ASSINATURA_ID,
+      valor: 1499.0,
+      ciclo_cobranca: 'anual',
+      segmento_codigo: 'mercados',
+      plano: {
+        id: PLAN_PRO_ID,
+        nome: 'Nexa Gestão Pro',
+        descricao: 'Operação completa',
+        recursos: null,
+        max_usuarios: 10,
+      },
+      empresa: { razao_social: 'Mercado Modelo V2 LTDA', email: 'maria@mercadomodelo.com.br' },
     });
 
     render(<CadastroPage />);
@@ -468,31 +463,24 @@ describe('Fase 2 [Mocks HTTP/UI] — Landing, Cadastro, Checkout, Pagamento e Co
     fireEvent.click(screen.getByRole('button', { name: /Finalizar Cadastro/i }));
 
     await waitFor(() => {
-      expect(sessionSpy).toHaveBeenCalledWith({
-        planoId: PLAN_PRO_ID,
-        cicloCobranca: 'anual',
-        segmentoCodigo: 'mercados',
-        clienteNome: 'Maria Oliveira',
-        clienteEmail: 'maria@mercadomodelo.com.br',
-        clienteCpfCnpj: '11.222.333/0001-81',
-        clienteTelefone: '(11) 99999-8888',
-      });
-
-      const registerArg = registerSpy.mock.calls[0][0] as any;
-      expect(registerArg.segmentoCodigo).toBe('mercados');
-      expect(registerArg.cicloCobranca).toBe('anual');
-      expect(registerArg.planoId).toBe(PLAN_PRO_ID);
-      expect(registerArg.checkoutSessionId).toBe('chk_sess_abc');
-      expect(registerArg.tipoNegocio).toBeUndefined();
-      expect(registerArg.tipoPlano).toBeUndefined();
-
+      expect(baseSysCadSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          plano_id: PLAN_PRO_ID,
+          ciclo_cobranca: 'anual',
+          segmento_codigo: 'mercados',
+          responsavel_nome: 'Maria Oliveira',
+          responsavel_email: 'maria@mercadomodelo.com.br',
+          cnpj: '11222333000181',
+        }),
+      );
+      expect((baseSysCadSpy.mock.calls[0][0] as any).valor).toBeUndefined();
       expect(mockPush).toHaveBeenCalledWith(
-        `/payment?empresaId=${EMPRESA_ID}&faturaId=${FATURA_ID}&pedidoId=${PEDIDO_ID}&assinaturaId=${ASSINATURA_ID}&checkoutSessionId=chk_sess_abc&modulo=mercados`,
+        `/payment?provider=basesys&checkoutId=chk_basesys_abc&faturaId=${FATURA_ID}&assinaturaId=${ASSINATURA_ID}&modulo=mercados`,
       );
     });
   });
 
-  it('Cadastro de plano gratuito (valor 0) pula checkout-session e direciona para /payment/sucesso', async () => {
+  it('Cadastro de plano sem valor positivo bloqueia envio online na BaseSys', async () => {
     vi.spyOn(api.planos, 'list').mockResolvedValueOnce([
       {
         id: PLAN_FREE_ID,
@@ -522,19 +510,7 @@ describe('Fase 2 [Mocks HTTP/UI] — Landing, Cadastro, Checkout, Pagamento e Co
         saloes: { disponivel: true, manutencao: false },
       },
     });
-    const sessionSpy = vi.spyOn(api.pedidos, 'criarCheckoutSession');
-    vi.spyOn(api.auth, 'register').mockResolvedValueOnce({
-      success: true,
-      empresaId: EMPRESA_ID,
-      userId: 'u-free',
-      assinaturaId: ASSINATURA_ID,
-      licencaId: 'l-free',
-      pedidoId: null,
-      faturaId: null,
-      planoGratuito: true,
-      primeiroAcessoObrigatorio: true,
-      message: 'Plano gratuito ativado!',
-    });
+    const baseSysCadSpy = vi.spyOn(api.basesysCheckout, 'criarCadastroNexa');
 
     render(<CadastroPage />);
 
@@ -546,15 +522,12 @@ describe('Fase 2 [Mocks HTTP/UI] — Landing, Cadastro, Checkout, Pagamento e Co
     fireEvent.click(screen.getByRole('button', { name: /Finalizar Cadastro/i }));
 
     await waitFor(() => {
-      expect(sessionSpy).not.toHaveBeenCalled();
-      expect(mockPush).toHaveBeenCalledWith(
-        expect.stringContaining(`/payment/sucesso?empresaId=${EMPRESA_ID}`),
-      );
-      expect(mockPush).toHaveBeenCalledWith(expect.stringContaining('planoGratuito=true'));
+      expect(baseSysCadSpy).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(/não possui valor mensal disponível/i);
     });
   });
 
-  it('Cadastro trata erro de pedido conflitante/duplicado e reutiliza checkoutSessionId em retentativa', async () => {
+  it('Cadastro exibe erro de conflito da BaseSys e permite nova tentativa segura', async () => {
     vi.spyOn(api.planos, 'list').mockResolvedValueOnce(MOCK_PLANOS_V2);
     vi.spyOn(api.admin, 'getPublicConfig').mockResolvedValueOnce({
       manutencaoGlobal: false,
@@ -569,35 +542,27 @@ describe('Fase 2 [Mocks HTTP/UI] — Landing, Cadastro, Checkout, Pagamento e Co
       },
     });
 
-    const sessionSpy = vi
-      .spyOn(api.pedidos, 'criarCheckoutSession')
-      .mockRejectedValueOnce(new Error('Esta empresa já possui uma assinatura ativa e em dia.'))
+    const baseSysCadSpy = vi
+      .spyOn(api.basesysCheckout, 'criarCadastroNexa')
+      .mockRejectedValueOnce(new Error('Já existe uma assinatura ativa do NexaERP para este CNPJ.'))
       .mockResolvedValueOnce({
-        success: true,
-        checkoutSessionId: 'chk_reuse_1',
-        pedidoId: PEDIDO_ID,
-        empresaId: null,
-        assinaturaId: null,
-        valorCalculado: 149.9,
-        cicloCobranca: 'mensal',
-        segmento: { id: 1, codigo: 'lojas', nome: 'Lojas e Varejo' },
-        plano: { id: PLAN_PRO_ID, codigo: 'pro', nome: 'Nexa Gestão Pro' },
-      });
-
-    const registerSpy = vi
-      .spyOn(api.auth, 'register')
-      .mockRejectedValueOnce(new Error('Erro temporário de rede no cadastro'))
-      .mockResolvedValueOnce({
-        success: true,
-        empresaId: EMPRESA_ID,
-        userId: 'u-1',
-        assinaturaId: ASSINATURA_ID,
-        licencaId: 'l-1',
-        pedidoId: PEDIDO_ID,
-        faturaId: FATURA_ID,
-        planoGratuito: false,
-        primeiroAcessoObrigatorio: true,
-        message: 'OK',
+        checkout_id: 'chk_reuse_1',
+        checkout_token: 'tok_reuse_1',
+        status: 'aguardando_pagamento',
+        expira_em: new Date(Date.now() + 86400000).toISOString(),
+        fatura_id: FATURA_ID,
+        assinatura_id: ASSINATURA_ID,
+        valor: 149.9,
+        ciclo_cobranca: 'mensal',
+        segmento_codigo: 'lojas',
+        plano: {
+          id: PLAN_PRO_ID,
+          nome: 'Nexa Gestão Pro',
+          descricao: 'Operação completa',
+          recursos: null,
+          max_usuarios: 10,
+        },
+        empresa: { razao_social: 'Mercado Modelo V2 LTDA', email: 'maria@mercadomodelo.com.br' },
       });
 
     render(<CadastroPage />);
@@ -608,28 +573,19 @@ describe('Fase 2 [Mocks HTTP/UI] — Landing, Cadastro, Checkout, Pagamento e Co
 
     fillValidRegisterForm();
 
-    // 1ª tentativa: conflito na criação da sessão -> não chama register nem navega
+    // 1ª tentativa: conflito na BaseSys -> não navega
     fireEvent.click(screen.getByRole('button', { name: /Finalizar Cadastro/i }));
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(/assinatura ativa/i);
     });
-    expect(registerSpy).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
 
-    // 2ª tentativa: sessão criada, register falha -> guarda checkoutSessionId
+    // 2ª tentativa: sucesso na BaseSys -> redireciona para checkout oficial BaseSys
     fireEvent.click(screen.getByRole('button', { name: /Finalizar Cadastro/i }));
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/Erro temporário de rede/i);
-    });
-    expect(sessionSpy).toHaveBeenCalledTimes(2);
-    expect(registerSpy).toHaveBeenCalledTimes(1);
-
-    // 3ª tentativa: reutiliza chk_reuse_1 sem criar pedido duplicado
-    fireEvent.click(screen.getByRole('button', { name: /Finalizar Cadastro/i }));
-    await waitFor(() => {
-      expect(sessionSpy).toHaveBeenCalledTimes(2);
-      expect(registerSpy).toHaveBeenCalledTimes(2);
+      expect(baseSysCadSpy).toHaveBeenCalledTimes(2);
       expect(mockPush).toHaveBeenCalledWith(
-        expect.stringContaining('checkoutSessionId=chk_reuse_1'),
+        expect.stringContaining('checkoutId=chk_reuse_1'),
       );
     });
   });

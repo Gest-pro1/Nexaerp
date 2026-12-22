@@ -183,9 +183,7 @@ describe('MenuModulosPage Component Tests (V2 Authoritative Session)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /acessar painel/i }));
     expect(mockPush).toHaveBeenCalledWith('/modulos/bares-restaurantes');
-
-    fireEvent.click(screen.getByRole('button', { name: /voltar ao painel admin/i }));
-    expect(mockPush).toHaveBeenCalledWith('/Admin');
+    expect(screen.queryByRole('button', { name: /voltar ao painel admin/i })).not.toBeInTheDocument();
   });
 
   it('renders Módulos button in Admin sidebar linking to /menu-modulos and authorizes platform admin in TenantRouteGuard', async () => {

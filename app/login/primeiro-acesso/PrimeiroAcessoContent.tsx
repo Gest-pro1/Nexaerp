@@ -80,7 +80,7 @@ export function PrimeiroAcessoContent() {
           return;
         }
         if (res.status === "authenticated_admin") {
-          router.replace("/Admin");
+          router.replace("/menu-modulos");
           return;
         }
         if (res.status === "authenticated_tenant") {

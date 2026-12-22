@@ -101,6 +101,7 @@ export function buildPlanDisplayData(
 
   const rawFeatures = parsePlanoRecursos(plano.recursos);
   const catalogBySlug = new Map(moduloCatalogo.map((m) => [m.slug, m]));
+  const limites = plano.limites && typeof plano.limites === 'object' ? plano.limites : {};
 
   const modulosInclusos = Array.isArray(plano.modulos_inclusos)
     ? plano.modulos_inclusos.filter(Boolean)
@@ -122,11 +123,17 @@ export function buildPlanDisplayData(
   const hasUsuarioInfo = rawFeatures.some((item) =>
     item.toLowerCase().includes('usuário') || item.toLowerCase().includes('usuario'),
   );
+  const hasNotasInfo = rawFeatures.some((item) =>
+    /notas?\s*\/\s*m[êe]s|notas\s+ilimitadas/i.test(item),
+  );
   if (!hasUsuarioInfo && typeof plano.max_usuarios === 'number' && plano.max_usuarios > 0) {
     features.push(
       plano.max_usuarios === 1 ? '1 Usuário' : `Até ${plano.max_usuarios} Usuários`,
     );
   }
+  if (!hasNotasInfo && limites.max_notas_mes) features.push(`Até ${limites.max_notas_mes} Notas/mês`);
+  if (limites.max_lojas) features.push(`Até ${limites.max_lojas} Lojas/Filiais`);
+  if (limites.max_produtos) features.push(`Até ${limites.max_produtos} Produtos`);
 
   const moduleNames = modulosDetalhes.map((m) => m.nome).filter(Boolean);
   const hasExplicitModules =
@@ -144,6 +151,9 @@ export function buildPlanDisplayData(
       plano.max_usuarios === 1 ? '1 Usuário' : `Até ${plano.max_usuarios} Usuários`,
     );
   }
+  if (!hasNotasInfo && limites.max_notas_mes) summaryParts.push(`Até ${limites.max_notas_mes} Notas/mês`);
+  if (limites.max_lojas) summaryParts.push(`Até ${limites.max_lojas} Lojas/Filiais`);
+  if (limites.max_produtos) summaryParts.push(`Até ${limites.max_produtos} Produtos`);
   if (rawFeatures.length > 0) {
     summaryParts.push(...rawFeatures);
   }
@@ -410,7 +420,9 @@ export function interpretPaymentVerification(
 }
 
 export function buildPaymentUrl(params: {
-  empresaId: string;
+  empresaId?: string;
+  checkoutId?: string;
+  provider?: 'basesys';
   faturaId?: string;
   pedidoId?: string;
   assinaturaId?: string;
@@ -418,7 +430,9 @@ export function buildPaymentUrl(params: {
   modulo?: string;
 }): string {
   const query = new URLSearchParams();
-  query.set('empresaId', params.empresaId);
+  if (params.provider) query.set('provider', params.provider);
+  if (params.checkoutId) query.set('checkoutId', params.checkoutId);
+  if (params.empresaId) query.set('empresaId', params.empresaId);
   if (params.faturaId) query.set('faturaId', params.faturaId);
   if (params.pedidoId) query.set('pedidoId', params.pedidoId);
   if (params.assinaturaId) query.set('assinaturaId', params.assinaturaId);

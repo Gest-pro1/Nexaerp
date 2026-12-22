@@ -104,6 +104,9 @@ function PaymentContent() {
   routerRef.current = router;
 
   const empresaId = searchParams.get("empresaId") || "";
+  const checkoutId = searchParams.get("checkoutId") || "";
+  const provider = searchParams.get("provider") || "";
+  const isBaseSysCheckout = Boolean(checkoutId && (provider === "basesys" || !empresaId));
   const modulo = searchParams.get("modulo") || "";
   const urlFaturaId = searchParams.get("faturaId") || "";
   const urlPedidoId = searchParams.get("pedidoId") || "";
@@ -126,12 +129,20 @@ function PaymentContent() {
   const methodKeysRef = useRef<Record<string, string>>({});
   const getMethodKey = (metodo: string) => {
     if (!methodKeysRef.current[metodo]) {
-      methodKeysRef.current[metodo] = createIdempotencyKey(empresaId, metodo);
+      methodKeysRef.current[metodo] = createIdempotencyKey(checkoutId || empresaId, metodo);
     }
     return methodKeysRef.current[metodo];
   };
   const rotateMethodKey = (metodo: string) => {
-    methodKeysRef.current[metodo] = createIdempotencyKey(empresaId, metodo);
+    methodKeysRef.current[metodo] = createIdempotencyKey(checkoutId || empresaId, metodo);
+  };
+  const readBaseSysToken = () => {
+    if (!checkoutId || typeof window === "undefined") return "";
+    try {
+      return window.sessionStorage.getItem(`basesys_nexa_checkout_token:${checkoutId}`) || "";
+    } catch {
+      return "";
+    }
   };
 
   const [paymentMethod, setPaymentMethod] = useState("credit");
@@ -148,6 +159,65 @@ function PaymentContent() {
   const [paymentNotice, setPaymentNotice] = useState<PaymentNotice | null>(null);
 
   useEffect(() => {
+    // Modo BaseSys checkout (autoridade comercial central)
+    if (isBaseSysCheckout) {
+      const token = readBaseSysToken();
+      if (!checkoutId || !token) {
+        routerRef.current.replace("/register");
+        return;
+      }
+      let isMounted = true;
+      setCheckoutLoading(true);
+      api.basesysCheckout
+        .consultarCheckoutNexa(checkoutId, token)
+        .then((info) => {
+          if (!isMounted) return;
+          if (info.status === "pago" && info.fatura_status === "pago") {
+            routerRef.current.replace(
+              buildSucessoUrl({
+                checkoutSessionId: info.checkout_id,
+                plan: info.plano?.nome,
+                frequency: info.ciclo_cobranca === "anual" ? "Ano" : "Mês",
+                company: info.empresa?.razao_social,
+                email: info.empresa?.email,
+                modulo: modulo || undefined,
+              }),
+            );
+            return;
+          }
+          if (info.status === "cancelado" || info.status === "expirado") {
+            routerRef.current.replace("/register");
+            return;
+          }
+          setCompanyName(info.empresa?.razao_social || "");
+          setCompanyEmail(info.empresa?.email || "");
+          setPlanName(info.plano?.nome || "");
+          setFrequency(info.ciclo_cobranca === "anual" ? "Ano" : "Mês");
+          setPrice(
+            Number(info.valor || 0).toLocaleString("pt-BR", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            }),
+          );
+          setFeatures(parsePlanoRecursos(info.plano?.recursos));
+          if (info.pix?.copia_e_cola) {
+            setDynamicPixCode(info.pix.copia_e_cola);
+            setDynamicQrImage(normalizeQrCodeSrc(info.pix.qr_code_base64));
+            setPixExpiresAt(info.pix.expira_em);
+            setPixGerado(true);
+            setPaymentMethod("pix");
+          }
+          setCheckoutLoading(false);
+        })
+        .catch(() => {
+          if (!isMounted) return;
+          routerRef.current.replace("/register");
+        });
+      return () => {
+        isMounted = false;
+      };
+    }
+
     // 1. Guard imediato: se empresaId não vier na URL, redireciona imediatamente para o cadastro
     if (!empresaId || !empresaId.trim()) {
       routerRef.current.replace("/register");
@@ -260,6 +330,41 @@ function PaymentContent() {
     setPaymentNotice(null);
 
     try {
+      if (isBaseSysCheckout) {
+        const token = readBaseSysToken();
+        if (!token) throw new Error("Token de checkout ausente. Reinicie o cadastro.");
+        const st = await api.basesysCheckout.consultarCheckoutNexa(checkoutId, token);
+        if (st.status === "pago" && st.fatura_status === "pago") {
+          router.push(
+            buildSucessoUrl({
+              checkoutSessionId: checkoutId,
+              paymentId: targetPaymentId || undefined,
+              plan: planName,
+              frequency,
+              company: companyName,
+              email: companyEmail,
+              modulo: modulo || undefined,
+            }),
+          );
+          return;
+        }
+        if (st.status === "cancelado" || st.status === "expirado") {
+          setPaymentNotice({
+            tone: "error",
+            text: "A cobrança expirou ou foi cancelada. Reinicie o cadastro.",
+          });
+          return;
+        }
+        setPaymentNotice({
+          tone: "info",
+          text:
+            kind === "pix"
+              ? "Pagamento PIX aguardando confirmação bancária via webhook do Asaas na BaseSys."
+              : "Pagamento em análise no Asaas. A ativação ocorre exclusivamente após confirmação do gateway.",
+        });
+        return;
+      }
+
       let pixStatus = null;
       if (targetPaymentId && typeof api.pagamentos.consultarStatusPix === "function") {
         pixStatus = await api.pagamentos.consultarStatusPix(targetPaymentId).catch(() => null);
@@ -373,6 +478,43 @@ function PaymentContent() {
     setPaymentNotice(null);
 
     try {
+      if (isBaseSysCheckout) {
+        const token = readBaseSysToken();
+        if (!token) throw new Error("Token de checkout ausente. Reinicie o cadastro.");
+        const [mes = "", ano = ""] = formData.expiryDate.split("/");
+        const payRes = await api.basesysCheckout.pagarCheckoutNexa(
+          checkoutId,
+          token,
+          getMethodKey(paymentMethod),
+          paymentMethod === "pix"
+            ? { metodo: "pix" }
+            : {
+                metodo: "cartao",
+                cartao: {
+                  holderName: formData.cardName.trim(),
+                  number: formData.cardNumber.replace(/\s/g, ""),
+                  expiryMonth: mes.trim(),
+                  expiryYear: ano.trim().length === 2 ? `20${ano.trim()}` : ano.trim(),
+                  ccv: formData.cvv.trim(),
+                },
+              },
+        );
+        if (paymentMethod === "pix" && payRes.pix?.copia_e_cola) {
+          setPixPaymentId(payRes.payment_id || "");
+          setDynamicPixCode(payRes.pix.copia_e_cola);
+          setDynamicQrImage(normalizeQrCodeSrc(payRes.pix.qr_code_base64));
+          setPixExpiresAt(payRes.pix.expira_em);
+          setPixGerado(true);
+          return;
+        }
+        setCardPendingPaymentId(payRes.payment_id || "");
+        setPaymentNotice({
+          tone: "info",
+          text: "Cobrança registrada no Asaas! A ativação será confirmada automaticamente pelo webhook.",
+        });
+        return;
+      }
+
       const res = await api.pagamentos.create(
         {
           empresaId,
@@ -484,7 +626,7 @@ function PaymentContent() {
     }
   };
 
-  if (!empresaId) {
+  if (!empresaId && !isBaseSysCheckout) {
     return null;
   }
 
